@@ -297,7 +297,8 @@ const Charts = (() => {
   }
 
   // Scatter with nearest-point tooltip: pts [{x, y, tip:[...], head}]
-  function scatter(host, { pts, xLabel, yLabel, logX = false, color = css("c2"), height = 230 }) {
+  // pts [{x, y, head, tip, color?, ring?}]; onPick(p) makes points clickable.
+  function scatter(host, { pts, xLabel, yLabel, logX = false, color = css("c2"), height = 230, onPick = null }) {
     pts = pts.filter((p) => isFinite(p.x) && isFinite(p.y) && (!logX || p.x > 0));
     if (!pts.length) return empty(host, "No data yet");
     const { svg, w, h } = frame(host, height);
@@ -308,7 +309,11 @@ const Charts = (() => {
     axisY(svg, y, ml, w - mr, { label: yLabel });
     axisX(svg, x, h - mb, 0, { grid: false, label: xLabel, w: w - mr, fmt: (v) => (v >= 1000 ? `${v / 1000}k` : String(v)) });
     const g = el("g", {}, svg);
-    for (const p of pts) { const c = el("circle", { cx: x(p.x), cy: y(p.y), r: 2.3 }, g); c.style.fill = color; c.style.fillOpacity = 0.45; }
+    for (const p of pts) {
+      const c = el("circle", { cx: x(p.x), cy: y(p.y), r: p.ring ? 3.4 : 2.3 }, g);
+      c.style.fill = p.color || color; c.style.fillOpacity = p.ring ? 0.95 : 0.5;
+      if (p.ring) { c.style.stroke = css("text"); c.style.strokeWidth = 1.2; }
+    }
     const hl = el("circle", { r: 5, fill: "none", "stroke-width": 1.5 }, svg); hl.style.stroke = css("text"); hl.style.display = "none";
     const t = tip(host);
     const hit = el("rect", { x: ml, y: mt, width: w - ml - mr, height: h - mb - mt, fill: "transparent" }, svg);
@@ -320,6 +325,15 @@ const Charts = (() => {
       t.show(ev, best.head || "", best.tip || []);
     });
     hit.addEventListener("pointerleave", () => { t.hide(); hl.style.display = "none"; });
+    if (onPick) {
+      hit.style.cursor = "crosshair";
+      hit.addEventListener("click", (ev) => {
+        const box = svg.getBoundingClientRect(), px = ((ev.clientX - box.left) / box.width) * w, py = ((ev.clientY - box.top) / box.height) * h;
+        let best = null, bd = Infinity;
+        for (const p of pts) { const d = (x(p.x) - px) ** 2 + (y(p.y) - py) ** 2; if (d < bd) { bd = d; best = p; } }
+        if (best && bd < 100) onPick(best);
+      });
+    }
   }
 
   // Heat map: cells [{col, row, v, label, tip, outline}]

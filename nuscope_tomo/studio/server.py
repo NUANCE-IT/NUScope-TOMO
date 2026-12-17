@@ -212,6 +212,20 @@ def create_app(project_dir: str | Path) -> FastAPI:
         p = proj.root / "annotations" / f"{vid.replace('/', '__')}.json"
         return json.loads(p.read_text()) if p.exists() else []
 
+    @app.get("/api/object-tags")
+    def load_object_tags():
+        p = proj.root / "annotations" / "object_tags.json"
+        return json.loads(p.read_text()) if p.exists() else {}
+
+    @app.post("/api/object-tags")
+    def save_object_tags(tags: dict = Body(...)):
+        """{object_label: class_name} for analyze.classify_objects(method="forest")."""
+        out = proj.root / "annotations" / "object_tags.json"
+        out.parent.mkdir(exist_ok=True)
+        clean = {str(int(k)): str(v) for k, v in tags.items() if str(v).strip()}
+        out.write_text(json.dumps(clean, indent=1))
+        return {"saved": str(out.relative_to(proj.root)), "n": len(clean)}
+
     @app.post("/api/run")
     def run(req: dict = Body(...)):
         """{"op": name, "inputs": {param: volume_id}, "params": {...}, "save": bool}"""
@@ -224,7 +238,11 @@ def create_app(project_dir: str | Path) -> FastAPI:
                 spec = get_op(req["op"])
                 kw = dict(req.get("params", {}))
                 for name, vid in req.get("inputs", {}).items():
-                    kw[name] = proj.volume(vid)
+                    if str(vid).endswith(".csv") and vid not in proj.tables:
+                        proj.refresh()
+                    kw[name] = pd.read_csv(proj.tables[vid]) if vid in proj.tables else proj.volume(vid)
+                if kw.get("training") == "@tags":
+                    kw["training"] = str(proj.root / "annotations" / "object_tags.json")
                 if kw.get("scribbles") == "@annotations":
                     first = next(iter(req.get("inputs", {}).values()))
                     kw["scribbles"] = str(proj.root / "annotations" /

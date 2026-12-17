@@ -183,9 +183,30 @@
         <div class="card"><h3>Volume fractions</h3><p class="note" id="m-frac-note"></p><div class="chart" id="m-frac"></div></div>
         <div class="card"><h3>Phase metrics</h3><p class="note" id="m-phase-note"></p><div class="tbl-wrap" id="m-phases"></div></div>
         <div class="card"><h3>Particle size</h3><p class="note" id="m-size-note"></p><div class="chart" id="m-size"></div></div>
-        <div class="card"><h3>Particle shape</h3><p class="note">Each dot is one particle fully inside the volume. Sphericity 1 is a sphere.</p><div class="chart" id="m-shape"></div></div>
+        <div class="card"><h3>Particle shape</h3><p class="note" id="m-shape-note">Each dot is one particle fully inside the volume. Sphericity 1 is a sphere.</p><div class="chart" id="m-shape"></div></div>
         <div class="card"><h3>Transport</h3><p class="note">Tortuosity factor per phase and direction from a steady diffusion solve; 1 is a straight path.</p><div class="chart" id="m-transport"></div></div>
         <div class="card"><h3>Triple-phase boundary</h3><div id="m-tpb" class="tiles small"></div></div>
+      </div>
+      <div class="card" id="cls-card">
+        <div class="card-head"><h3>Particle classes</h3>
+          <div class="row tight">
+            <div class="seg" id="cls-method" role="group" aria-label="Classification method">
+              <button data-m="gmm" class="on">Automatic</button>
+              <button data-m="forest">From tagged particles</button></div>
+            <select id="cls-n" aria-label="Number of classes"><option value="">Classes: auto</option>
+              <option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select>
+            <button id="cls-run" class="primary">Classify</button></div></div>
+        <p class="note" id="cls-note"></p>
+        <div class="row tight" id="cls-tagbar" hidden>
+          <span class="note">Tag as</span>
+          <input id="cls-tag" type="text" value="class A" aria-label="Class name for tagging" list="cls-tag-names" size="14">
+          <datalist id="cls-tag-names"></datalist>
+          <span class="note" id="cls-tag-count"></span>
+          <button id="cls-tag-clear">Clear tags</button></div>
+        <div class="grid2">
+          <div class="chart" id="cls-frac"></div>
+          <div class="tbl-wrap" id="cls-table"></div>
+        </div>
       </div>
       <div class="card">
         <div class="card-head"><h3>Table explorer</h3>

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 import tifffile
 from scipy import ndimage as ndi
@@ -426,3 +427,125 @@ def test_cnmf_pansharpening_beats_upsampling():
     up = np.repeat(np.repeat(YH, B, 0), B, 1)
     m, u = fusion_metrics(out, truth), fusion_metrics(up, truth)
     assert m["cc"] > u["cc"] + 0.1 and m["sam"] < 0.6 * u["sam"]
+
+
+def _two_populations(seed=0):
+    """Small bright spheres and large dark rods (axis along X), known per object."""
+    rng = np.random.default_rng(seed)
+    shape, vs = (48, 240, 240), VoxelSize(10, 10, 10)
+    lab = np.zeros(shape, np.uint32)
+    img = np.full(shape, 60.0, np.float32)
+    z, y, x = np.ogrid[:shape[0], :shape[1], :shape[2]]
+    truth, k = {}, 0
+    for gz in range(3):
+        for gy in range(5):
+            for gx in range(4):
+                cz, cy, cx = 8 + gz * 16, 24 + gy * 48, 30 + gx * 60
+                k += 1
+                if (gy + gz + gx) % 2:
+                    r = rng.uniform(4.0, 5.0)
+                    m = (z - cz) ** 2 + (y - cy) ** 2 + (x - cx) ** 2 <= r * r
+                    truth[k], val = "sphere", 200
+                else:
+                    a, b = rng.uniform(20, 24), rng.uniform(5.5, 6.5)
+                    m = ((x - cx) / a) ** 2 + ((y - cy) / b) ** 2 + ((z - cz) / b) ** 2 <= 1
+                    truth[k], val = "rod", 120
+                lab[m], img[m] = k, val
+    img += rng.normal(0, 4, shape)
+    return Volume(lab, vs, kind="labels"), Volume(img, vs), truth
+
+
+def test_classify_objects_unsupervised_finds_two_populations():
+    from nuscope_tomo.analyze import classify_objects
+    labels, img, truth = _two_populations()
+    df = measure_objects(labels, img)
+    out = classify_objects(df, labels, method="gmm", max_classes=4)
+    fit = out["fit"]
+    assert int(fit.loc[fit.selected, "n_classes"].iloc[0]) == 2
+    o = out["objects"].set_index("label")
+    # class 1 = smaller objects = spheres; IDs are unchanged
+    assert all((o.loc[i, "class"] == 1) == (t == "sphere") for i, t in truth.items())
+    cls = out["classes"].set_index("class")
+    assert cls.loc[1, "n_objects"] == sum(t == "sphere" for t in truth.values())
+    assert cls.loc[1, "number_fraction_ci_low"] < cls.loc[1, "number_fraction"] \
+        < cls.loc[1, "number_fraction_ci_high"]
+    assert cls.loc[2, "volume_share"] > 0.8
+    cmap = out["volume"].numpy()
+    lab = labels.numpy()
+    assert cmap.dtype == np.uint8 and set(np.unique(cmap)) == {0, 1, 2}
+    for i in (1, 2, 5):
+        assert np.all(cmap[lab == i] == o.loc[i, "class"])
+
+
+def test_classify_objects_single_population_stays_one_class():
+    from nuscope_tomo.analyze import classify_objects
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"label": np.arange(1, 81), "touches_border": False,
+                       "volume_um3": rng.lognormal(-3, 0.1, 80),
+                       "eq_diameter_nm": rng.normal(400, 15, 80),
+                       "sphericity": rng.normal(0.9, 0.02, 80)})
+    out = classify_objects(df, method="gmm", features=["eq_diameter_nm", "sphericity"])
+    assert out["fit"].set_index("n_classes").loc[1, "selected"]
+    assert (out["objects"]["class"] == 1).all()
+
+
+def test_classify_objects_from_tagged_examples(tmp_path):
+    from nuscope_tomo.analyze import classify_objects
+    labels, img, truth = _two_populations(seed=1)
+    df = measure_objects(labels, img)
+    tags = {i: t for i, t in list(truth.items())[:6]}
+    path = tmp_path / "tags.json"
+    path.write_text(json.dumps({str(k): v for k, v in tags.items()}))
+    out = classify_objects(df, labels, method="forest", training=str(path),
+                           features=["eq_diameter_nm", "elongation", "mean_intensity"])
+    o = out["objects"].set_index("label")
+    assert all(o.loc[i, "class_name"] == t for i, t in truth.items())
+    assert o.loc[list(tags), "trained"].all()
+    assert set(out["fit"]["class_name"]) == {"sphere", "rod"}
+    assert out["volume"].meta["classes"] == {"1": truth[1], "2": "rod" if truth[1] == "sphere"
+                                             else "sphere"}
+
+
+def test_classify_objects_in_recipe(tmp_path):
+    from nuscope_tomo.core.recipe import Pipeline, Step
+    labels, img, truth = _two_populations()
+    pipe = Pipeline(tmp_path, log=lambda s: None)
+    pipe.results.update(labels=labels, image=img)
+    pipe.run_step(Step("analyze.objects", id="measured", inputs={"labels": "labels",
+                                                                  "intensity": "image"}))
+    pipe.run_step(Step("analyze.classify_objects", id="cls", save=True,
+                       inputs={"objects": "measured", "labels": "labels"},
+                       params={"class_names": {1: "small", 2: "large"}}))
+    t = pd.read_csv(tmp_path / "tables" / "cls.classes.csv")
+    assert list(t["class_name"]) == ["small", "large"]
+    assert (tmp_path / "tables" / "cls.objects.csv").exists()
+    v = Volume.from_zarr(tmp_path / "volumes" / "cls.zarr")
+    assert v.kind == "labels" and v.meta["classes"]["2"] == "large"
+    with pytest.raises(TypeError, match="object table"):
+        pipe.run_step(Step("analyze.classify_objects", inputs={"labels": "labels"}))
+
+
+def test_studio_classifies_from_tags(tmp_path):
+    import time as _t
+    from fastapi.testclient import TestClient
+    from nuscope_tomo.studio.server import create_app
+    labels, img, truth = _two_populations(seed=2)
+    labels.to_zarr(tmp_path / "particles.zarr")
+    (tmp_path / "tables").mkdir()
+    measure_objects(labels, img).to_csv(tmp_path / "tables" / "particles_measured.csv", index=False)
+    c = TestClient(create_app(tmp_path))
+    assert c.get("/api/object-tags").json() == {}
+    tags = {str(i): t for i, t in list(truth.items())[:6]}
+    assert c.post("/api/object-tags", json=tags).json()["n"] == 6
+    c.get("/api/project")
+    job = c.post("/api/run", json={"op": "analyze.classify_objects", "params": {"method": "forest",
+              "training": "@tags", "features": ["eq_diameter_nm", "elongation", "mean_intensity"]},
+              "inputs": {"objects": "tables/particles_measured.csv", "labels": "particles"}}).json()["job"]
+    for _ in range(200):
+        j = next(j for j in c.get("/api/jobs").json() if j["id"] == job)
+        if j["status"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["status"] == "done", j.get("error")
+    assert any(o.endswith("_classes.csv") for o in j["outputs"])
+    assert any(not o.endswith(".csv") for o in j["outputs"])  # the class map volume

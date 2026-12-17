@@ -25,7 +25,9 @@ async function rows(name) {
 }
 const T = {
   phases: /(phase_metrics\.phases|phases_\w+_phases)\.csv$/,
-  particles: /(particles_measured|objects_\w+)\.csv$/,
+  particles: /(particles_measured|\/objects_\w+)\.csv$/,
+  classes: /(classify_objects_\w+_classes|\.classes)\.csv$/,
+  classObjects: /(classify_objects_\w+_objects|classes?\.objects)\.csv$/,
   uncertainty: /(beyond_uncertainty|uncertainty_\w+)\.csv$/,
   rve: /(beyond_rve|rve_\w+_table)\.csv$/,
   transport: /(\/transport|transport_\w+)\.csv$/,
@@ -167,11 +169,8 @@ PAGES.measure = async () => {
     const inner = parts.filter((r) => !r.touches_border);
     $("#m-size-note").textContent = `${inner.length.toLocaleString()} particles fully inside the volume (border-touching ones are left out).`;
     Charts.hist($("#m-size"), { values: inner.map((r) => r.eq_diameter_nm), xLabel: "equivalent diameter (nm)", color: Charts.css("c2") });
-    Charts.scatter($("#m-shape"), { logX: true, xLabel: "equivalent diameter (nm, log)", yLabel: "sphericity",
-      pts: inner.map((r) => ({ x: r.eq_diameter_nm, y: r.sphericity, head: `Particle ${r.label}`,
-        tip: [{ name: "Diameter", value: `${F.auto(r.eq_diameter_nm)} nm` }, { name: "Sphericity", value: F.num(r.sphericity) },
-          { name: "Elongation", value: F.num(r.elongation) }] })) });
   } else { $("#m-size-note").textContent = ""; Charts.empty($("#m-size"), "No particle table yet."); Charts.empty($("#m-shape"), "No particle table yet."); }
+  await renderParticleClasses(parts);
 
   if (tr) {
     const names = [...new Set(tr.map((r) => r.name))].sort((a, b) => byPhase({ name: a }, { name: b }));
@@ -197,6 +196,94 @@ PAGES.measure = async () => {
   $("#tx-search").oninput = renderTx;
   if (sel.value) openTable(sel.value, false);
 };
+
+// ------------------------------------------------------------------ particle classes
+const CLS = { method: "gmm", tags: null };
+const clsColor = (c) => (c > 0 ? Charts.SERIES[(c - 1) % Charts.SERIES.length] : Charts.css("muted"));
+$$("#cls-method button").forEach((b) => b.addEventListener("click", () => {
+  CLS.method = b.dataset.m; $$("#cls-method button").forEach((x) => x.classList.toggle("on", x === b)); PAGES.measure();
+}));
+$("#cls-tag-clear").addEventListener("click", async () => { CLS.tags = {}; await saveTags(); PAGES.measure(); });
+async function loadTags() { if (!CLS.tags) CLS.tags = await api("/api/object-tags").then((r) => r.json()); return CLS.tags; }
+async function saveTags() { await api("/api/object-tags", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(CLS.tags) }); }
+function objectLabelsVolume() {
+  const vs = (S.project?.volumes || []).filter((v) => v.kind === "labels");
+  const pick = vs.filter((v) => /particles|separate/.test(v.id)).pop();
+  return pick ? pick.id : (S.ovl || null);
+}
+async function renderParticleClasses(parts) {
+  const tagging = CLS.method === "forest";
+  $("#cls-tagbar").hidden = !tagging;
+  $("#cls-n").hidden = tagging;
+  const partsName = latest(T.particles);
+  const [ct, co] = await Promise.all([rows(latest(T.classes)), rows(latest(T.classObjects))]);
+  const tags = tagging ? await loadTags() : {};
+  const byLabel = new Map((co || []).map((r) => [r.label, r]));
+  const names = [...new Set(Object.values(tags))].sort();  // same order as the classifier
+  $("#cls-tag-names").replaceChildren(...names.map((n) => el("option", { value: n })));
+  const counts = names.map((n) => `${n}: ${Object.values(tags).filter((v) => v === n).length}`).join(" · ");
+  $("#cls-tag-count").textContent = counts ? `Tagged ${counts}` : "Click particles in the shape plot to tag them.";
+
+  $("#cls-run").onclick = async () => {
+    if (!partsName) return toast("No particle table", " Separate and measure particles first.", "err");
+    if (tagging && new Set(Object.values(tags)).size < 2) return toast("Tag two classes", " Tag a few particles of at least two classes in the shape plot.", "err");
+    const inputs = { objects: partsName }, lab = objectLabelsVolume();
+    if (lab) inputs.labels = lab;
+    const params = { method: CLS.method };
+    if (tagging) params.training = "@tags";
+    else if ($("#cls-n").value) params.n_classes = +$("#cls-n").value;
+    runAndFollow("analyze.classify_objects", inputs, params);
+  };
+
+  // shape plot: coloured by class once classified; click to tag in tagging mode
+  if (parts) {
+    const inner = parts.filter((r) => !r.touches_border);
+    const tagColor = (n) => clsColor(names.indexOf(n) + 1);
+    $("#m-shape-note").textContent = tagging ? "Click a particle to tag it with the class name above; click again to remove the tag. Ringed: tagged."
+      : co ? "Each dot is one particle fully inside the volume, coloured by class." : "Each dot is one particle fully inside the volume. Sphericity 1 is a sphere.";
+    Charts.scatter($("#m-shape"), { logX: true, xLabel: "equivalent diameter (nm, log)", yLabel: "sphericity",
+      onPick: tagging ? async (p) => {
+        const name = $("#cls-tag").value.trim(); if (!name) return;
+        if (tags[p.label] === name) delete tags[p.label]; else tags[p.label] = name;
+        await saveTags(); PAGES.measure();
+      } : null,
+      pts: inner.map((r) => {
+        const c = byLabel.get(r.label), tag = tags[r.label];
+        return { x: r.eq_diameter_nm, y: r.sphericity, label: r.label, head: `Particle ${r.label}`, ring: !!tag,
+          color: tagging ? (tag ? tagColor(tag) : Charts.css("muted")) : c ? clsColor(c.class) : null,
+          tip: [{ name: "Diameter", value: `${F.auto(r.eq_diameter_nm)} nm` }, { name: "Sphericity", value: F.num(r.sphericity) },
+            { name: "Elongation", value: F.num(r.elongation) },
+            ...(c ? [{ name: "Class", value: `${c.class_name} (${F.pct(c.class_confidence, 0)})`, color: clsColor(c.class) }] : []),
+            ...(tag ? [{ name: "Tagged", value: tag }] : [])] };
+      }) });
+  }
+
+  const tb = $("#cls-table"); tb.replaceChildren();
+  if (!ct) {
+    $("#cls-note").textContent = tagging ? "Tag a few particles of each kind, then Classify: a random forest labels the rest."
+      : "Groups particles by size, shape, grey value and EDS (if measured). The number of classes is chosen by BIC unless you set it; a single population stays one class.";
+    Charts.empty($("#cls-frac"), "Run Classify on the particle table.");
+    return;
+  }
+  const n = ct.reduce((a, r) => a + r.n_objects, 0);
+  $("#cls-note").textContent = `${ct.length} class${ct.length > 1 ? "es" : ""} over ${n.toLocaleString()} particles fully inside the volume, from ${latest(T.classes)}. Whiskers: 95 % intervals. Object IDs are unchanged; the class map is a new label volume.`;
+  Charts.bars($("#cls-frac"), { f: (v) => F.pct(v), axisFmt: (v) => `${(100 * v).toFixed(0)} %`,
+    rows: ct.map((r) => ({ label: r.class_name, value: r.number_fraction, lo: r.number_fraction_ci_low, hi: r.number_fraction_ci_high,
+      color: clsColor(r.class), tip: [{ name: "Particles", value: r.n_objects.toLocaleString() },
+        { name: "Number fraction", value: `${F.pct(r.number_fraction)} (${F.pct(r.number_fraction_ci_low)}–${F.pct(r.number_fraction_ci_high)})` },
+        ...(r.volume_share != null ? [{ name: "Share of particle volume", value: F.pct(r.volume_share) }] : [])] })) });
+  const ci = (r, k, f) => (r[`${k}_mean`] == null ? "–" : `${f(r[`${k}_mean`])} (${f(r[`${k}_ci_low`])}–${f(r[`${k}_ci_high`])})`);
+  const cols = [["Class", (r) => r.class_name], ["n", (r) => r.n_objects.toLocaleString()], ["Volume share", (r) => (r.volume_share == null ? "–" : F.pct(r.volume_share))],
+    ["Diameter (nm)", (r) => ci(r, "eq_diameter_nm", (v) => F.auto(v))], ["Sphericity", (r) => ci(r, "sphericity", F.num)],
+    ["Elongation", (r) => ci(r, "elongation", F.num)], ["Confidence", (r) => (r.mean_confidence == null ? "–" : F.pct(r.mean_confidence, 0))]];
+  const t = el("table", { class: "t" }, el("thead", {}, el("tr", {}, ...cols.map(([h]) => el("th", {}, h)))));
+  const body = el("tbody");
+  for (const r of ct) {
+    const sw = el("i", { class: "sw" }); sw.style.background = clsColor(r.class);
+    body.append(el("tr", {}, ...cols.map(([, f], i) => el("td", {}, ...(i === 0 ? [sw, " ", f(r)] : [f(r)])))));
+  }
+  t.append(body); tb.append(t);
+}
 
 const TX = { name: null, rows: null, sort: null, col: null };
 async function openTable(name, setSel = true) {
