@@ -329,13 +329,14 @@ async function pollJobs() {
   if (polling) return; polling = true;
   while (true) {
     const jobs = await (await api("/api/jobs")).json(), running = jobs.filter(j => j.status === "running");
+    if (!running.length) await loadProject();  // new tables must be listed before pages re-render
     window.onJobs && window.onJobs(jobs);
     const pill = $("#jobs-pill");
     pill.textContent = running.length ? `⟳ ${running.map(j => j.op).join(", ")}` : (jobs[0] ? `${jobs[0].op}: ${jobs[0].status} (${jobs[0].seconds}s)` : "idle");
     pill.classList.toggle("busy", running.length > 0);
     pill.classList.toggle("failed", !running.length && !!jobs[0] && jobs[0].status === "error");
     if (jobs[0] && jobs[0].status === "error") pill.title = jobs[0].error;
-    if (!running.length) { polling = false; await loadProject(); return; }
+    if (!running.length) { polling = false; return; }
     await new Promise(r => setTimeout(r, 1000));
   }
 }

@@ -51,6 +51,10 @@ steps:
   - op: analyze.objects
     id: particles_measured
     inputs: {labels: particles, intensity: denoised}
+  - op: analyze.classify_objects        # particle populations (GMM; number of classes by BIC)
+    id: particle_classes
+    inputs: {objects: particles_measured, labels: particles}
+    save: true
   # ---- materials analyses (Avizo XLab / PNM / TPB counterparts) ------------
   - op: analyze.tpb                     # triple-phase junction lines
     id: tpb
