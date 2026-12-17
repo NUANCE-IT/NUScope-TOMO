@@ -7,6 +7,12 @@ Scenes are in physical units (µm). Typical figures:
   orthoslice cut-away (the classic Avizo figure)
 * ``render_objects``  – every separated object coloured by a measurement
 * ``turntable``       – MP4/GIF orbit around any scene
+
+Surface renders take ``lighting=``: ``"studio"`` (default, three soft lights),
+``"flat"`` (one headlight, no modelling), ``"shadows"`` (key light with cast
+shadows and ambient occlusion) or ``"dramatic"`` (low side light, deep
+shadows). The same presets as the Studio 3D view; the key light is placed
+relative to the camera.
 """
 from __future__ import annotations
 
@@ -25,6 +31,41 @@ pv.OFF_SCREEN = True
 # colour-blind-safe, high-contrast categorical palette (Okabe–Ito inspired)
 from .palette import PALETTE  # noqa: E402,F401
 BG_TOP, BG_BOTTOM = "#1b2232", "#05070c"
+
+# key light (azimuth, elevation in radians from the view direction, intensity), fill, shadows+AO
+LIGHTING = {
+    "studio": None,                                   # pyvista's "three lights" kit
+    "flat": {"key": None, "fill": 1.0, "shadows": False},
+    "shadows": {"key": (0.45, 0.55, 1.0), "fill": 0.5, "shadows": True},
+    "dramatic": {"key": (1.0, 0.45, 1.15), "fill": 0.28, "shadows": True},
+}
+
+
+def _light(p: pv.Plotter, bounds, lighting: str):
+    if lighting not in LIGHTING:
+        raise ValueError(f"lighting must be one of {', '.join(LIGHTING)}")
+    cfg = LIGHTING[lighting]
+    if cfg is None:
+        return
+    p.remove_all_lights()
+    p.add_light(pv.Light(light_type="headlight", intensity=cfg["fill"]))
+    if cfg["key"]:
+        az, el, inten = cfg["key"]
+        b = np.asarray(bounds, float).reshape(3, 2)
+        c, diag = b.mean(1), np.linalg.norm(b[:, 1] - b[:, 0])
+        cam = np.asarray(p.camera.position, float) - c
+        view = cam / np.linalg.norm(cam)
+        up = np.asarray(p.camera.up, float)
+        right = np.cross(up, view)
+        right /= np.linalg.norm(right) or 1
+        up = np.cross(view, right)
+        d = np.cos(el) * (np.cos(az) * view + np.sin(az) * right) + np.sin(el) * up
+        p.add_light(pv.Light(position=tuple(c + 3 * diag * d), focal_point=tuple(c),
+                             light_type="scene light", intensity=inten))
+    if cfg["shadows"]:
+        diag = np.linalg.norm(np.asarray(bounds, float).reshape(3, 2) @ [-1, 1])
+        p.enable_shadows()
+        p.enable_ssao(radius=0.02 * diag, bias=0.005 * diag, kernel_size=64)
 
 
 def to_grid(vol: Volume, name: str = "values") -> pv.ImageData:
@@ -65,13 +106,16 @@ def _plotter(size=(1600, 1200)) -> pv.Plotter:
 
 
 def _finish(p: pv.Plotter, bounds, out: Optional[str], camera: Optional[dict],
-            axes: bool = True, scale_bar: bool = True):
+            axes: bool = True, scale_bar: bool = True, lighting: str = "studio"):
     """Frame the scene. Camera dict: ``direction`` (from focal point towards
     the eye, data x/y/z), ``up`` and ``zoom``; or legacy azimuth/elevation.
     Default lays the long milling axis (Z) horizontally across the frame."""
     cam = {"direction": (0.9, 0.6, 0.35), "up": (0, 1, 0), "zoom": 1.35, **(camera or {})}
     if axes:
-        p.add_mesh(pv.Box(bounds).outline(), color="#8a94a6", line_width=1.2)
+        box = pv.Box(bounds).outline()
+        if (LIGHTING.get(lighting) or {}).get("shadows"):   # the shadow pass cannot draw lines
+            box = box.tube(radius=0.0015 * np.linalg.norm(np.asarray(bounds, float).reshape(3, 2) @ [-1, 1]))
+        p.add_mesh(box, color="#8a94a6", line_width=1.2)
     if scale_bar:
         _scale_bar(p, bounds)
     c = np.array([(bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2,
@@ -84,6 +128,7 @@ def _finish(p: pv.Plotter, bounds, out: Optional[str], camera: Optional[dict],
         p.camera_position = [tuple(c + d / np.linalg.norm(d)), tuple(c), tuple(cam["up"])]
     p.reset_camera(bounds=bounds)
     p.camera.zoom(cam["zoom"])
+    _light(p, bounds, lighting)
     if out:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         p.screenshot(out)
@@ -136,7 +181,7 @@ def render_phases(labels: Volume, intensity: Optional[Volume] = None,
                   classes: Optional[Sequence[int]] = None, colors: Optional[dict] = None,
                   opacities: Optional[dict] = None, cutaway: bool = True,
                   out: Optional[str] = None, size=(1600, 1200), camera: Optional[dict] = None,
-                  title: str = "", legend: bool = True):
+                  title: str = "", legend: bool = True, lighting: str = "studio"):
     """Iso-surfaces of classes; optional grey orthoslices of ``intensity``.
 
     With ``cutaway`` the front octant is removed so the interior and the
@@ -182,7 +227,7 @@ def render_phases(labels: Volume, intensity: Optional[Volume] = None,
                        font_size=13, color=col)
     if title:
         p.add_text(title, font_size=12, color="white", position="upper_left")
-    return _finish(p, g.bounds, out, camera)
+    return _finish(p, g.bounds, out, camera, lighting=lighting)
 
 
 def _cut_faces(iv, centre, spacing_um):
@@ -213,7 +258,7 @@ def render_objects(objects: Volume, values: Optional[dict] = None, cmap: str = "
                    clim: Optional[Sequence[float]] = None, label: str = "",
                    max_objects: int = 3000, context: Optional[Volume] = None,
                    out: Optional[str] = None, size=(1600, 1200),
-                   camera: Optional[dict] = None, title: str = ""):
+                   camera: Optional[dict] = None, title: str = "", lighting: str = "studio"):
     """Each object as its own surface, coloured by ``values[label_id]``."""
     lab = objects.numpy()
     vs = objects.voxel_size.as_tuple()
@@ -248,13 +293,13 @@ def render_objects(objects: Volume, values: Optional[dict] = None, cmap: str = "
             p.add_mesh(s, color="#c8d0dc", opacity=0.08)
     if title:
         p.add_text(title, font_size=12, color="white", position="upper_left")
-    return _finish(p, g.bounds, out, camera)
+    return _finish(p, g.bounds, out, camera, lighting=lighting)
 
 
 def render_network(nodes, links, context: Optional[Volume] = None, color_by: str = "coordination",
                    cmap: str = "plasma", size_col: str = "eq_diameter_nm", size_scale: float = 0.45,
                    out: Optional[str] = None, size=(1600, 1200), camera: Optional[dict] = None,
-                   title: str = "", label: str = ""):
+                   title: str = "", label: str = "", lighting: str = "studio"):
     """Ball-and-stick network: spheres at region centroids (diameter ∝ ``size_col``),
     tubes for links, both coloured by a node property."""
     pts = nodes[["x_um", "y_um", "z_um"]].to_numpy()
@@ -287,12 +332,12 @@ def render_network(nodes, links, context: Optional[Volume] = None, color_by: str
         bounds = (lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
     if title:
         p.add_text(title, font_size=12, color="white", position="upper_left")
-    return _finish(p, bounds, out, camera)
+    return _finish(p, bounds, out, camera, lighting=lighting)
 
 
 def render_field(field: Volume, mask: Volume, cmap: str = "coolwarm", label: str = "",
                  out: Optional[str] = None, size=(1600, 1200), camera: Optional[dict] = None,
-                 title: str = "", context: Optional[Volume] = None):
+                 title: str = "", context: Optional[Volume] = None, lighting: str = "studio"):
     """Phase surface coloured by a scalar field defined inside it (e.g. the
     steady-state concentration of a transport simulation)."""
     surf = mask_surface(mask.numpy() > 0, mask.voxel_size.as_tuple(), smooth=1.0, decimate=0.3)
@@ -315,7 +360,7 @@ def render_field(field: Volume, mask: Volume, cmap: str = "coolwarm", label: str
                                               "label_font_size": 18, "fmt": "%.1f"})
     if title:
         p.add_text(title, font_size=12, color="white", position="upper_left")
-    return _finish(p, g.bounds, out, camera)
+    return _finish(p, g.bounds, out, camera, lighting=lighting)
 
 
 def turntable(build: Callable[[], pv.Plotter], out: str, n_frames: int = 180,
