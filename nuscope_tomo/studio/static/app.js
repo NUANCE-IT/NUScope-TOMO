@@ -17,6 +17,7 @@ const S = {
 async function loadProject() {
   const p = await (await api("/api/project")).json();
   S.project = p; S.vols = Object.fromEntries(p.volumes.map(v => [v.id, v]));
+  fillInitModels();
   $("#project-name").textContent = `${p.name} · v${p.version}`;
   const vl = $("#volumes"); vl.innerHTML = "";
   const q = ($("#vol-filter").value || "").toLowerCase();
@@ -357,10 +358,28 @@ $("#add-class").onclick = () => { S.cls.push({ name: `class ${S.cls.length + 1}`
 $("#erase-strokes").onclick = () => { S.strokes.pop(); annStat(); refreshSlices(); };
 $("#save-ann").onclick = async () => { await api(`/api/annotations/${S.base}`, { method: "POST",
   headers: { "content-type": "application/json" }, body: JSON.stringify(S.strokes) }); annStat(); };
+function fillInitModels() {
+  const ext = $("#seg-model").value === "segment.unet" ? ".pt" : ".pkl", sel = $("#seg-init"), cur = sel.value;
+  const ms = (S.project?.models || []).filter(m => m.endsWith(ext));
+  sel.replaceChildren(new Option("New model", ""), ...ms.map(m => new Option(`Re-train ${m}`, m)));
+  sel.value = ms.includes(cur) ? cur : "";
+  $("#seg-init-hint").hidden = !sel.value;
+}
+$("#seg-model").onchange = fillInitModels;
+$("#seg-init").onchange = fillInitModels;
 $("#train").onclick = async () => {
   await $("#save-ann").onclick();
   const names = Object.fromEntries(S.cls.map((c, i) => [i + 1, c.name]));
-  runOp($("#seg-model").value, { volume: S.base }, { scribbles: "@annotations", classes: S.cls.length, class_names: names }, true);
+  const op = $("#seg-model").value, init = $("#seg-init").value;
+  const params = { class_names: names };
+  if (S.strokes.length) { params.scribbles = "@annotations"; params.classes = S.cls.length; }
+  else if (!init) return toast("Paint some strokes first", " Or choose a saved model under Start from to apply it.", "err");
+  if (init) params.init_model = init;
+  if ($("#seg-save").checked) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+    params.model_path = `models/${op === "segment.unet" ? "unet" : "rf"}_${stamp}.${op === "segment.unet" ? "pt" : "pkl"}`;
+  }
+  runOp(op, { volume: S.base }, params, true);
 };
 
 // ------------------------------------------------------------------- wizard
