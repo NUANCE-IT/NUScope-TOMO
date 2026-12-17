@@ -139,7 +139,7 @@ def create_app(project_dir: str | Path) -> FastAPI:
         return {"root": str(proj.root), "name": proj.root.name, "version": __version__,
                 "volumes": vols, "tables": list(proj.tables), "media": list(proj.media),
                 "mtime": {t: proj.tables[t].stat().st_mtime for t in proj.tables},
-                "models": sorted(str(p.relative_to(proj.root)) for ext in ("pkl", "pt")
+                "models": sorted(str(p.relative_to(proj.root)) for ext in ("pkl", "pt", "onnx")
                                  for p in proj.root.rglob(f"*.{ext}"))}
 
     @app.get("/api/volume/{vid:path}/info")

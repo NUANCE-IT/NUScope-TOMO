@@ -7,6 +7,7 @@
     nuscope-tomo app    [project_dir]          # the Studio in a desktop window
     nuscope-tomo watch  <acquisition folder> -p project --voxel 20 5 5 [--model rf.pkl]
     nuscope-tomo compare NAME=project_dir [NAME=project_dir ...] [--out dir]
+    nuscope-tomo export-model models/rf.pkl [-o rf.onnx]   # random forest or U-Net → ONNX
 """
 from __future__ import annotations
 
@@ -41,6 +42,10 @@ def main(argv=None) -> int:
     c = sub.add_parser("compare", help="compare samples with uncertainty-aware statistics")
     c.add_argument("samples", nargs="+", help="NAME=project_dir (a recipe output folder)")
     c.add_argument("--out", default="cohort")
+    e = sub.add_parser("export-model", help="export a saved model (.pkl / .pt) to ONNX")
+    e.add_argument("model")
+    e.add_argument("-o", "--out", help="output .onnx (default: next to the model)")
+    e.add_argument("--opset", type=int, default=17)
     args = ap.parse_args(argv)
 
     if args.cmd == "info":
@@ -81,6 +86,12 @@ def main(argv=None) -> int:
         plot(res, str(out / "cohort.png"))
         print(res["tests"][["a", "b", "phase", "metric", "difference", "p_holm",
                             "significant"]].to_string())
+    elif args.cmd == "export-model":
+        from .segment.portable import export_onnx
+        rep = export_onnx(args.model, args.out, args.opset)
+        diff = rep.get("max_prob_diff", rep.get("max_logit_diff"))
+        print(f"{rep['onnx']}  ({rep['bytes'] / 1e6:.1f} MB)  checked against the original: "
+              f"labels agree {100 * rep['label_agreement']:.2f} %, max difference {diff:.2g}")
     elif args.cmd == "app":
         from .app import main as app_main
         return app_main([args.project] if args.project else [])
