@@ -115,6 +115,10 @@
           <label>Model
             <select id="seg-model"><option value="segment.random_forest">Random forest (fast)</option>
               <option value="segment.unet">2.5D U-Net (GPU, slower)</option></select></label>
+          <label>Start from
+            <select id="seg-init"><option value="">New model</option></select></label>
+          <label class="check"><input id="seg-save" type="checkbox" checked> Save the model to the project (models/)</label>
+          <p class="hint" id="seg-init-hint" hidden>Re-training keeps what the saved model learned and adds your new strokes; with no strokes the saved model is just applied.</p>
           <button id="train" class="primary">Train &amp; segment</button>
           <div id="ann-stat" class="info"></div>
         </section>

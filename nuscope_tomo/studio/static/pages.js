@@ -460,7 +460,7 @@ PAGES.acquire = async () => {
   const p = S.project;
   fillSelect("#ag-clean", p.volumes.filter((v) => v.kind === "intensity" && !v.id.startsWith("live/")).map((v) => v.id), /n2v|denoised/);
   fillSelect("#ag-labels", p.volumes.filter((v) => v.kind === "labels" && !v.id.startsWith("live/")).map((v) => v.id), /phases$/);
-  fillSelect("#ag-model", p.models || [], /rf/);
+  fillSelect("#ag-model", (p.models || []).filter((m) => m.endsWith(".pkl")), /rf/);
   if (!AG.job) { const j = Shell.jobs.find((x) => x.kind === "agent"); if (j) AG.job = j.id; }
   if (AG.job) followAgent();
   else ["#ag-prec", "#ag-ctrl", "#ag-ledger"].forEach((s) => Charts.empty($(s), "Start a twin run to see it here."));

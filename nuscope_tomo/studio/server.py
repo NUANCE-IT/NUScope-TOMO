@@ -139,7 +139,8 @@ def create_app(project_dir: str | Path) -> FastAPI:
         return {"root": str(proj.root), "name": proj.root.name, "version": __version__,
                 "volumes": vols, "tables": list(proj.tables), "media": list(proj.media),
                 "mtime": {t: proj.tables[t].stat().st_mtime for t in proj.tables},
-                "models": sorted(str(p.relative_to(proj.root)) for p in proj.root.rglob("*.pkl"))}
+                "models": sorted(str(p.relative_to(proj.root)) for ext in ("pkl", "pt")
+                                 for p in proj.root.rglob(f"*.{ext}"))}
 
     @app.get("/api/volume/{vid:path}/info")
     def info(vid: str):
@@ -241,6 +242,9 @@ def create_app(project_dir: str | Path) -> FastAPI:
                     if str(vid).endswith(".csv") and vid not in proj.tables:
                         proj.refresh()
                     kw[name] = pd.read_csv(proj.tables[vid]) if vid in proj.tables else proj.volume(vid)
+                for key in ("model_path", "init_model"):  # model files live in the project
+                    if kw.get(key) and not Path(kw[key]).is_absolute():
+                        kw[key] = str(proj.root / kw[key])
                 if kw.get("training") == "@tags":
                     kw["training"] = str(proj.root / "annotations" / "object_tags.json")
                 if kw.get("scribbles") == "@annotations":

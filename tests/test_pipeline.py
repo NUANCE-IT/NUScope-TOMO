@@ -549,3 +549,112 @@ def test_studio_classifies_from_tags(tmp_path):
     assert j["status"] == "done", j.get("error")
     assert any(o.endswith("_classes.csv") for o in j["outputs"])
     assert any(not o.endswith(".csv") for o in j["outputs"])  # the class map volume
+
+
+def _dataset_with_new_phase(seed=2):
+    """A: three phases. B: the same kind of sample plus a bright fourth phase
+    (inclusions), and sparse strokes on that new phase only."""
+    rng = np.random.default_rng(seed)
+    phA = phantom(seed=0)
+    A = Volume((phA * 50 + rng.normal(0, 22, phA.shape)).clip(0, 255).astype(np.uint8), name="A")
+    phB = phantom(seed=5)
+    z, y, x = np.ogrid[:40, :192, :192]
+    for cz, cy, cx in rng.uniform([5, 20, 20], [35, 172, 172], (25, 3)):
+        phB[((z - cz) * 2) ** 2 + (y - cy) ** 2 + (x - cx) ** 2 <= 49] = 4
+    B = Volume((np.array([0, 50, 100, 150, 235])[phB] + rng.normal(0, 22, phB.shape))
+               .clip(0, 255).astype(np.uint8), name="B")
+    sc = np.zeros(phB.shape, np.uint8)
+    for zz in range(0, 40, 3):
+        core = ndi.binary_erosion(phB[zz] == 4, iterations=2)
+        sc[zz][core & (rng.random(core.shape) < 0.3)] = 4
+    return A, phA, B, phB, B.derive(sc, kind="labels")
+
+
+def test_random_forest_retrains_with_old_and_new_annotations(tmp_path):
+    from nuscope_tomo.segment import random_forest
+    A, phA, B, phB, annB = _dataset_with_new_phase()
+    path = tmp_path / "models" / "rf.pkl"
+    first = random_forest(A, classes=3, n_slices=4, sigmas=(1, 2, 4), n_estimators=40,
+                          model_path=str(path))
+    acc_A = (first["volume"].numpy() == phA).mean()
+    # only the new phase is annotated on B: the stored samples supply the other three
+    out = random_forest(B, annotations=annB, init_model=str(path),
+                        class_names={4: "inclusion"}, model_path=str(tmp_path / "rf2.pkl"))
+    pred = out["volume"].numpy()
+    assert (pred[phB == 4] == 4).mean() > 0.7
+    assert (pred == phB).mean() > 0.93
+    clf = PixelClassifier.load(tmp_path / "rf2.pkl")
+    assert (clf.predict(A).numpy() == phA).mean() > acc_A - 0.01  # nothing forgotten
+    assert [s["step"] for s in clf.lineage] == ["fit", "update"]
+    assert clf.lineage[1]["parent"]["sha256"] == out["volume"].meta["classifier"]["parent_model"]["sha256"]
+    assert clf.class_names[4] == "inclusion"
+    # applying a saved model without new annotations does not re-train it
+    again = random_forest(A, init_model=str(path))["volume"].numpy()
+    assert np.array_equal(again, first["volume"].numpy())
+    # models saved before 0.4.0 carry no training samples
+    clf.samples = None
+    with pytest.raises(ValueError, match="before NUScope-TOMO 0.4.0"):
+        clf.update(B, annB)
+
+
+def test_unet_fine_tunes_and_applies_saved_model(tmp_path):
+    torch = pytest.importorskip("torch")
+    from nuscope_tomo.ai import unet_segment
+    from nuscope_tomo.ai.segment import load_unet
+    A, phA, B, phB, _ = _dataset_with_new_phase()
+    path = tmp_path / "unet.pt"
+    first = unet_segment(A, classes=3, n_slices=4, steps=150, model_path=str(path))
+    pa = first["volume"].numpy()
+    # apply only: same predictions, no training table
+    applied = unet_segment(A, init_model=str(path))
+    assert "training" not in applied and np.array_equal(applied["volume"].numpy(), pa)
+    # fine-tune on B with sparse strokes of all four phases: the output layer grows to 4
+    rng = np.random.default_rng(0)
+    sc = np.zeros(phB.shape, np.uint8)
+    for z in (6, 18, 30):
+        for c in (1, 2, 3, 4):
+            core = ndi.binary_erosion(phB[z] == c, iterations=2)
+            sc[z][core & (rng.random(core.shape) < (0.3 if c == 4 else 0.03))] = c
+    enc0 = {k: v.clone() for k, v in load_unet(path)[0].down.state_dict().items()}
+    tuned = unet_segment(B, annotations=B.derive(sc, kind="labels"), init_model=str(path),
+                         steps=150, freeze_encoder=True, model_path=str(tmp_path / "unet2.pt"))
+    assert len(tuned["training"]) == 150
+    meta = tuned["volume"].meta["classifier"]
+    assert meta["fine_tuned"] and meta["frozen_encoder"] and meta["lr"] == pytest.approx(3e-4)
+    model, info, _ = load_unet(tmp_path / "unet2.pt")
+    assert model.head.out_channels == 4 and info["parent_model"]["path"] == str(path)
+    assert all(torch.equal(enc0[k], v.cpu()) for k, v in model.down.state_dict().items())
+    assert (tuned["volume"].numpy()[phB == 4] == 4).mean() > 0.5
+
+
+def test_studio_saves_and_retrains_models(tmp_path):
+    import time as _t
+    from fastapi.testclient import TestClient
+    from nuscope_tomo.studio.server import create_app
+    rng = np.random.default_rng(0)
+    ph = phantom((12, 96, 96))
+    Volume((ph * 50 + rng.normal(0, 15, ph.shape)).clip(0, 255).astype(np.uint8),
+           VoxelSize(20, 5, 5), "img").to_zarr(tmp_path / "img.zarr")
+    strokes = [{"class": c, "z": 5, "radius": 2, "points": [[int(y), int(x)]]}
+               for c in (1, 2, 3) for y, x in np.argwhere(ph[5] == c)[::400]]
+    c = TestClient(create_app(tmp_path))
+    c.post("/api/annotations/img", json=strokes)
+
+    def run(params):
+        job = c.post("/api/run", json={"op": "segment.random_forest", "inputs": {"volume": "img"},
+                                       "params": params}).json()["job"]
+        for _ in range(300):
+            j = next(j for j in c.get("/api/jobs").json() if j["id"] == job)
+            if j["status"] != "running":
+                return j
+            _t.sleep(0.1)
+
+    j = run({"scribbles": "@annotations", "classes": 3, "n_estimators": 20,
+             "model_path": "models/rf_a.pkl"})
+    assert j["status"] == "done", j.get("error")
+    assert "models/rf_a.pkl" in c.get("/api/project").json()["models"]
+    j = run({"scribbles": "@annotations", "init_model": "models/rf_a.pkl",
+             "model_path": "models/rf_b.pkl"})
+    assert j["status"] == "done", j.get("error")
+    assert [s["step"] for s in PixelClassifier.load(tmp_path / "models/rf_b.pkl").lineage] == \
+        ["fit", "update"]

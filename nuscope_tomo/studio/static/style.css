@@ -325,3 +325,4 @@ table.t tr:hover td { background: var(--surface-2); }
 .t .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; }
 #cls-tagbar input[type=text] { width: auto; }
 #cls-n { width: auto; }
+label.check { display: flex; gap: 6px; align-items: center; color: var(--text); }

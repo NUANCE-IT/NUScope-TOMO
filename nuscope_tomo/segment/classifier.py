@@ -62,8 +62,25 @@ def slice_features(img: np.ndarray, sigmas: Sequence[float] = DEFAULT_SIGMAS) ->
     return np.stack(feats, -1).astype(np.float32)
 
 
+def _stratified(X: np.ndarray, y: np.ndarray, n: int, rng) -> tuple[np.ndarray, np.ndarray]:
+    """At most n samples, split evenly over the classes (rare classes kept whole)."""
+    if len(y) <= n:
+        return X, y
+    cls = np.unique(y)
+    keep = np.concatenate([rng.choice(idx, min(len(idx), n // len(cls)), replace=False)
+                           for idx in (np.flatnonzero(y == c) for c in cls)])
+    return X[keep], y[keep]
+
+
 class PixelClassifier:
-    """Random-forest voxel classifier on multi-scale features."""
+    """Random-forest voxel classifier on multi-scale features.
+
+    The model keeps a class-balanced sample of the feature vectors it was
+    trained on (``keep_samples``), so it can later be re-trained on old and new
+    annotations together (:meth:`update`), e.g. to adapt it to another dataset.
+    Features are standardised per slice, so brightness differences between
+    datasets do not need correcting first.
+    """
 
     def __init__(self, sigmas: Sequence[float] = DEFAULT_SIGMAS, n_estimators: int = 100,
                  max_depth: Optional[int] = 16, class_names: Optional[dict] = None):
@@ -72,32 +89,66 @@ class PixelClassifier:
                                          n_jobs=-1, class_weight="balanced_subsample",
                                          random_state=0)
         self.class_names = class_names or {}
+        self.lineage: list[dict] = []
 
-    def fit(self, image: Volume, annotations: Volume, max_samples: int = 200_000):
+    def _samples(self, image: Volume, annotations: Volume) -> tuple[np.ndarray, np.ndarray, list]:
         ann = annotations.data
         zs = [int(z) for z in np.flatnonzero(np.asarray((ann > 0).any(axis=(1, 2))))]
         if not zs:
             raise ValueError("No annotated voxels")
         X, y = [], []
-        rng = np.random.default_rng(0)
         for z in zs:
             lab = np.asarray(ann[z])
             m = lab > 0
             F = slice_features(image.get_slice(0, z), self.sigmas)
             X.append(F[m])
             y.append(lab[m])
-        X, y = np.concatenate(X), np.concatenate(y)
-        if len(y) > max_samples:  # stratified subsample
-            keep = []
-            for c in np.unique(y):
-                idx = np.flatnonzero(y == c)
-                keep.append(rng.choice(idx, min(len(idx), max_samples // len(np.unique(y))),
-                                       replace=False))
-            keep = np.concatenate(keep)
-            X, y = X[keep], y[keep]
+        return np.concatenate(X), np.concatenate(y), zs
+
+    def _record(self, image: Volume, zs: list, n_new: int, n_total: int, kind: str):
+        import time
+        self.lineage.append({"step": kind, "source": image.name, "shape": list(image.shape),
+                             "train_slices": zs, "new_samples": n_new,
+                             "training_samples": n_total,
+                             "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
+
+    def fit(self, image: Volume, annotations: Volume, max_samples: int = 200_000,
+            keep_samples: int = 50_000):
+        rng = np.random.default_rng(0)
+        X, y, zs = self._samples(image, annotations)
+        X, y = _stratified(X, y, max_samples, rng)
         self.rf.fit(X, y)
         self.n_train = int(len(y))
         self.train_slices = zs
+        self.samples = _stratified(X, y, keep_samples, rng)
+        self.lineage = []
+        self._record(image, zs, len(y), len(y), "fit")
+        return self
+
+    def update(self, image: Volume, annotations: Volume, max_samples: int = 200_000,
+               keep_samples: int = 50_000, new_share: float = 0.5):
+        """Re-train on the stored samples plus new annotations (same features).
+
+        New annotations get up to ``new_share`` of the training set, so a few
+        strokes on a new dataset are not drowned by the original training.
+        Classes that appear only in the new annotations are added.
+        """
+        if getattr(self, "samples", None) is None:
+            raise ValueError("This model was saved before NUScope-TOMO 0.4.0 and has no stored "
+                             "training samples, so it cannot be re-trained with its old "
+                             "annotations. Train a new model, or re-train once from the original "
+                             "annotations to make it updatable.")
+        rng = np.random.default_rng(len(self.lineage))
+        Xn, yn, zs = self._samples(image, annotations)
+        Xn, yn = _stratified(Xn, yn, int(max_samples * new_share), rng)
+        Xo, yo = _stratified(*self.samples, max_samples - len(yn), rng)
+        X, y = np.concatenate([Xo, Xn]), np.concatenate([yo, yn])
+        from sklearn.base import clone
+        self.rf = clone(self.rf).fit(X, y)
+        self.n_train = int(len(y))
+        self.train_slices = zs
+        self.samples = _stratified(X, y, keep_samples, rng)
+        self._record(image, zs, len(yn), len(y), "update")
         return self
 
     def importances(self) -> pd.DataFrame:
@@ -119,7 +170,8 @@ class PixelClassifier:
                             classes={str(k): v for k, v in self.class_names.items()},
                             classifier={"type": "random_forest", "sigmas": list(self.sigmas),
                                         "n_train": self.n_train,
-                                        "train_slices": self.train_slices})
+                                        "train_slices": self.train_slices,
+                                        "lineage": getattr(self, "lineage", [])})
 
     def save(self, path: str | Path):
         Path(path).write_bytes(pickle.dumps(self))
@@ -182,27 +234,52 @@ def auto_annotations(image: Volume, classes: int = 3, n_slices: int = 6,
     return image.derive(ann, kind="labels", name="auto_annotations")
 
 
+def model_digest(path: str | Path) -> str:
+    """Short SHA-256 of a saved model file, recorded when a model is re-trained."""
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+
+
 @op("segment.random_forest", inputs=("volume", "annotations"))
 def random_forest(volume: Volume, annotations: Optional[Volume] = None,
                   scribbles: Optional[str] = None, classes: int = 3,
                   class_names: Optional[dict] = None,
                   bands: Optional[Sequence[Sequence[float]]] = None, n_slices: int = 6,
                   sigmas: Sequence[float] = DEFAULT_SIGMAS, n_estimators: int = 100,
-                  model_path: Optional[str] = None) -> dict:
-    """Train a random-forest classifier on sparse annotations and segment all slices."""
-    if annotations is None:
-        annotations = (volume.derive(scribbles_from_json(scribbles, volume.shape), kind="labels")
-                       if scribbles else auto_annotations(volume, classes=classes, bands=bands,
-                                         n_slices=n_slices))
-    clf = PixelClassifier(sigmas, n_estimators,
-                          class_names=class_names or {i: f"class_{i}"
-                                                      for i in range(1, classes + 1)})
-    clf.fit(volume, annotations)
+                  model_path: Optional[str] = None, init_model: Optional[str] = None,
+                  new_share: float = 0.5) -> dict:
+    """Train a random-forest classifier on sparse annotations and segment all slices.
+
+    With ``init_model`` (a saved .pkl) the stored model is re-trained on its own
+    training samples plus the new annotations, or, if none are given, simply
+    applied to this volume.
+    """
+    if annotations is None and scribbles:
+        annotations = volume.derive(scribbles_from_json(scribbles, volume.shape), kind="labels")
+    if init_model:
+        clf = PixelClassifier.load(init_model)
+        parent = {"path": str(init_model), "sha256": model_digest(init_model)}
+        if annotations is not None:
+            clf.update(volume, annotations, new_share=new_share)
+            clf.lineage[-1]["parent"] = parent
+        if class_names:
+            clf.class_names = {**clf.class_names, **class_names}
+    else:
+        if annotations is None:
+            annotations = auto_annotations(volume, classes=classes, bands=bands,
+                                           n_slices=n_slices)
+        clf = PixelClassifier(sigmas, n_estimators,
+                              class_names=class_names or {i: f"class_{i}"
+                                                          for i in range(1, classes + 1)})
+        clf.fit(volume, annotations)
     if model_path:
+        Path(model_path).parent.mkdir(parents=True, exist_ok=True)
         clf.save(model_path)
-    return {"volume": clf.predict(volume), "feature_importance": clf.importances(),
-            "model": clf}
+    out = clf.predict(volume)
+    if init_model:
+        out.meta["classifier"]["parent_model"] = parent
+    return {"volume": out, "feature_importance": clf.importances(), "model": clf}
 
 
 __all__ = ["PixelClassifier", "slice_features", "feature_names", "scribbles_from_json",
-           "auto_annotations", "random_forest"]
+           "auto_annotations", "random_forest", "model_digest"]
