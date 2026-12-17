@@ -1,6 +1,8 @@
 // NUScope-TOMO Studio — WebGL2 ray-marching volume renderer.
 // Modes: 0 = direct volume rendering, 1 = MIP, 2 = shaded iso-surface,
 // 3 = label surfaces (with grey values on clip faces).
+// Lighting: one key light (direction set relative to the camera), a fill light, optional
+// shadows (the key light is traced through the volume) and ambient occlusion (surface modes).
 "use strict";
 
 const VS = `#version 300 es
@@ -21,6 +23,9 @@ uniform sampler2D lcol;
 uniform vec3 boxSize, camPos, clipMin, clipMax, texSize;
 uniform int mode, hasVol, hasLab, cutFaces;
 uniform float thr, dens, wlo, whi;
+uniform vec3 lightDir;                    // towards the key light, texture space
+uniform int shadows, interactive;
+uniform float ambient, diffuse, specular, aoStrength, shadowSoft;
 
 vec2 hitBox(vec3 o, vec3 d, vec3 bmin, vec3 bmax){
   vec3 inv = 1.0 / d;
@@ -41,12 +46,51 @@ vec3 lgrad(vec3 p, float id){
               float(abs(sl(p+vec3(0,e.y,0))-id)<.5)-float(abs(sl(p-vec3(0,e.y,0))-id)<.5),
               float(abs(sl(p+vec3(0,0,e.z))-id)<.5)-float(abs(sl(p-vec3(0,0,e.z))-id)<.5));
 }
-vec3 shade(vec3 base, vec3 n, vec3 v){
+// opacity of the material at p, as the current mode sees it (for shadows and occlusion)
+float opac(vec3 p, float stepLen){
+  if (any(lessThan(p, clipMin)) || any(greaterThan(p, clipMax))) return 0.0;   // outside = empty
+  if (mode == 3) { float id = sl(p); return (id > 0.5 && texture(lcol, vec2((id + .5) / 256., .5)).a > 0.01) ? 1.0 : 0.0; }
+  if (mode == 2) return smoothstep(thr - 0.03, thr + 0.03, sv(p));
+  return clamp(smoothstep(thr, min(thr + 0.35, 1.0), sv(p)) * dens * 0.08 * stepLen, 0.0, 1.0);
+}
+// light reaching p from the key light (1 = unshadowed)
+float shadowT(vec3 p){
+  vec2 tb = hitBox(p, lightDir, clipMin, clipMax);
+  float len = tb.y;
+  if (len <= 0.0) return 1.0;
+  float ds = max(1.5 / max(max(texSize.x, texSize.y), texSize.z), len / 64.0);
+  float stepLen = ds * length(lightDir * boxSize) * 100.0;
+  float T = 1.0, hard = 1.0 - shadowSoft * 0.85;
+  for (int i = 0; i < 64; i++) {
+    float s = ds * (float(i) + 1.5);
+    if (s > len) break;
+    T *= 1.0 - opac(p + lightDir * s, stepLen) * hard;
+    if (T < 0.02) break;
+  }
+  return T;
+}
+// ambient occlusion: how open the half-space above a surface point is (1 = fully open)
+const vec3 AO_DIRS[6] = vec3[6](vec3(1,0,0), vec3(-1,0,0), vec3(0,1,0), vec3(0,-1,0), vec3(0,0,1), vec3(0,0,-1));
+float occlusion(vec3 p, vec3 n){
+  float r = 8.0 / max(max(texSize.x, texSize.y), texSize.z), occ = 0.0, wsum = 0.0;
+  for (int k = 0; k < 6; k++) {
+    vec3 dir = normalize(n * 1.2 + AO_DIRS[k]);
+    for (int j = 1; j <= 3; j++) {
+      float w = 1.0 / float(j);
+      occ += w * opac(p + dir * r * float(j) / 3.0, 1.0); wsum += w;
+    }
+  }
+  return 1.0 - aoStrength * clamp(occ / wsum, 0.0, 1.0);
+}
+vec3 shade(vec3 base, vec3 n, vec3 v, vec3 p, bool surface){
   n = normalize(n + 1e-6);
   if (dot(n, v) < 0.0) n = -n;
-  vec3 L1 = normalize(v + vec3(0.3, 0.5, 0.2)), L2 = normalize(vec3(-0.5, -0.3, 0.6));
-  float d = 0.25 + 0.65 * max(dot(n, L1), 0.0) + 0.2 * max(dot(n, L2), 0.0);
-  float s = pow(max(dot(reflect(-L1, n), v), 0.0), 24.0) * 0.35;
+  vec3 L = lightDir, F = normalize(vec3(-0.5, -0.3, 0.6));
+  float ndl = max(dot(n, L), 0.0);
+  float sh = (shadows == 1 && interactive == 0 && ndl > 0.0) ? shadowT(p + n * (1.0 / max(max(texSize.x, texSize.y), texSize.z))) : 1.0;
+  float ao = (surface && aoStrength > 0.0 && interactive == 0) ? occlusion(p, n) : 1.0;
+  float d = ambient * ao + diffuse * ndl * sh + 0.2 * max(dot(n, F), 0.0) * ao;
+  float s = pow(max(dot(reflect(-L, n), v), 0.0), 24.0) * specular * sh;
   return base * d + s;
 }
 void main(){
@@ -78,7 +122,7 @@ void main(){
       float id = sl(q);
       if (id > 0.5) {
         vec4 lc = texture(lcol, vec2((id + 0.5) / 256.0, 0.5));
-        if (lc.a > 0.01) { outColor = vec4(shade(lc.rgb, -lgrad(q, id) / boxSize, view), 1.0); return; }
+        if (lc.a > 0.01) { outColor = vec4(shade(lc.rgb, -lgrad(q, id) / boxSize, view, q, true), 1.0); return; }
       }
     }
     discard;
@@ -88,7 +132,7 @@ void main(){
     for (float s = t.x; s < t.y; s += dt) {
       vec3 q = o + d * s;
       if (sv(q) > thr) { vec3 c = texture(cmap, vec2(0.75, .5)).rgb;
-        outColor = vec4(shade(c, -grad(q) / boxSize, view), 1.0); return; }
+        outColor = vec4(shade(c, -grad(q) / boxSize, view, q, true), 1.0); return; }
     }
     discard;
   }
@@ -105,7 +149,7 @@ void main(){
     float a = smoothstep(thr, min(thr + 0.35, 1.0), v) * dens * 0.08 * stepLen;
     if (a > 0.002) {
       vec3 c = texture(cmap, vec2(v, .5)).rgb;
-      c = shade(c, -grad(q) / boxSize, view) * 0.85 + c * 0.15;
+      c = shade(c, -grad(q) / boxSize, view, q, false) * 0.85 + c * 0.15;
       if (hasLab == 1) { float id = sl(q); vec4 lc = texture(lcol, vec2((id + .5) / 256., .5));
         if (id > 0.5 && lc.a > 0.01) { c = mix(c, lc.rgb, 0.7); a = max(a, 0.12 * stepLen); } }
       acc.rgb += (1.0 - acc.a) * a * c; acc.a += (1.0 - acc.a) * a;
@@ -143,7 +187,8 @@ class VolumeRenderer {
     gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
     this.u = {};
     for (const n of ["mvp","boxSize","camPos","clipMin","clipMax","texSize","mode","hasVol","hasLab",
-                     "cutFaces","thr","dens","wlo","whi","vol","lab","cmap","lcol"])
+                     "cutFaces","thr","dens","wlo","whi","vol","lab","cmap","lcol","lightDir","shadows",
+                     "interactive","ambient","diffuse","specular","aoStrength","shadowSoft"])
       this.u[n] = gl.getUniformLocation(this.prog, n);
     this.volTex = this._tex3d(new Uint8Array([0]), [1,1,1], true);
     this.labTex = this._tex3d(new Uint8Array([0]), [1,1,1], false);
@@ -151,7 +196,10 @@ class VolumeRenderer {
     this.setColormap("bone"); this.setLabelColors({});
     this.state = { yaw: 0.8, pitch: 0.45, dist: 1.7, mode: 0, thr: 0.35, dens: 1, wlo: 0, whi: 1,
       clipMin: [0,0,0], clipMax: [1,1,1], cutFaces: 1, hasVol: 0, hasLab: 0,
-      box: [1,1,1], tex: [1,1,1] };
+      box: [1,1,1], tex: [1,1,1],
+      // light: azimuth/elevation (radians) relative to the camera, so it turns with the view
+      lightAz: 0.6, lightEl: 0.55, shadows: 0, ao: 0, ambient: 0.25, diffuse: 0.65, specular: 0.35,
+      shadowSoft: 0.3, interactive: 0 };
     this._mouse();
   }
   _program(vs, fs) {
@@ -218,6 +266,12 @@ class VolumeRenderer {
     if (!this.state.hasVol) Object.assign(this.state, { box: this._box(shape, vox), tex: [shape[2], shape[1], shape[0]] });
     this.draw();
   }
+  // cheap frames while the view moves; shadows and occlusion come back when it stops
+  _moving() {
+    this.state.interactive = 1; clearTimeout(this._still);
+    this._still = setTimeout(() => { this.state.interactive = 0; this.draw(); }, 180);
+  }
+  setLighting(o) { Object.assign(this.state, o); this.draw(); }
   _mouse() {
     let drag = null;
     this.canvas.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; this.canvas.setPointerCapture(e.pointerId); });
@@ -225,11 +279,11 @@ class VolumeRenderer {
       if (!drag) return;
       this.state.yaw -= (e.clientX - drag[0]) * 0.008;
       this.state.pitch = Math.max(-1.5, Math.min(1.5, this.state.pitch + (e.clientY - drag[1]) * 0.008));
-      drag = [e.clientX, e.clientY]; this.draw();
+      drag = [e.clientX, e.clientY]; this._moving(); this.draw();
     });
     this.canvas.addEventListener("pointerup", () => drag = null);
     this.canvas.addEventListener("wheel", e => { e.preventDefault();
-      this.state.dist = Math.max(0.6, Math.min(8, this.state.dist * Math.exp(e.deltaY * 0.001))); this.draw(); },
+      this.state.dist = Math.max(0.6, Math.min(8, this.state.dist * Math.exp(e.deltaY * 0.001))); this._moving(); this.draw(); },
       { passive: false });
   }
   draw() {
@@ -257,6 +311,14 @@ class VolumeRenderer {
     gl.uniform1i(this.u.hasLab, s.hasLab); gl.uniform1i(this.u.cutFaces, s.cutFaces);
     gl.uniform1f(this.u.thr, s.thr); gl.uniform1f(this.u.dens, s.dens);
     gl.uniform1f(this.u.wlo, s.wlo); gl.uniform1f(this.u.whi, s.whi);
+    // key light: camera direction turned by (lightAz, lightEl), then into texture space
+    const ly = s.yaw + s.lightAz, lp = Math.max(-1.55, Math.min(1.55, s.pitch + s.lightEl));
+    const lw = [Math.cos(lp) * Math.sin(ly), Math.sin(lp), Math.cos(lp) * Math.cos(ly)];
+    gl.uniform3fv(this.u.lightDir, norm(lw.map((v, i) => v / s.box[i])));
+    gl.uniform1i(this.u.shadows, s.shadows); gl.uniform1i(this.u.interactive, s.interactive);
+    gl.uniform1f(this.u.ambient, s.ambient); gl.uniform1f(this.u.diffuse, s.diffuse);
+    gl.uniform1f(this.u.specular, s.specular); gl.uniform1f(this.u.aoStrength, s.ao);
+    gl.uniform1f(this.u.shadowSoft, s.shadowSoft);
     const bind = (unit, target, tex, name) => { gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(target, tex); gl.uniform1i(this.u[name], unit); };
     bind(0, gl.TEXTURE_3D, this.volTex, "vol"); bind(1, gl.TEXTURE_3D, this.labTex, "lab");

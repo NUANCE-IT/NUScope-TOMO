@@ -485,6 +485,28 @@ $$("#mode3d button").forEach(b => b.onclick = () => { $$("#mode3d button").forEa
 $("#cmap").onchange = e => S.gl.setColormap(e.target.value);
 $("#tf-thr").oninput = e => { S.gl.state.thr = +e.target.value; S.gl.draw(); };
 $("#tf-dens").oninput = e => { S.gl.state.dens = +e.target.value; S.gl.draw(); };
+const LIGHT_PRESETS = {
+  flat:     { lightAz: 0, lightEl: 0, shadows: 0, ao: 0, ambient: 0.55, diffuse: 0.45, specular: 0, shadowSoft: 0.3 },
+  studio:   { lightAz: 0.6, lightEl: 0.55, shadows: 0, ao: 0, ambient: 0.25, diffuse: 0.65, specular: 0.35, shadowSoft: 0.3 },
+  shadows:  { lightAz: 0.8, lightEl: 0.7, shadows: 1, ao: 0.6, ambient: 0.3, diffuse: 0.7, specular: 0.3, shadowSoft: 0.35 },
+  dramatic: { lightAz: 1.6, lightEl: 0.35, shadows: 1, ao: 0.8, ambient: 0.18, diffuse: 0.95, specular: 0.5, shadowSoft: 0.1 },
+};
+const LIGHT_INPUTS = { "#lt-az": "lightAz", "#lt-el": "lightEl", "#lt-soft": "shadowSoft", "#lt-ao": "ao",
+  "#lt-amb": "ambient", "#lt-spec": "specular" };
+function applyLight(o) {
+  if (!S.gl) return;
+  S.gl.setLighting(o);
+  const st = S.gl.state;
+  for (const [id, k] of Object.entries(LIGHT_INPUTS)) $(id).value = st[k];
+  $("#lt-shadows").checked = !!st.shadows;
+  localStorage.setItem("nuscope.light", JSON.stringify(Object.fromEntries(
+    Object.keys(LIGHT_PRESETS.studio).map(k => [k, st[k]]))));
+}
+$$("#light-preset button").forEach(b => b.onclick = () => {
+  $$("#light-preset button").forEach(x => x.classList.toggle("on", x === b)); applyLight(LIGHT_PRESETS[b.dataset.p]); });
+const customLight = () => $$("#light-preset button").forEach(x => x.classList.remove("on"));
+for (const [id, k] of Object.entries(LIGHT_INPUTS)) $(id).oninput = e => { customLight(); applyLight({ [k]: +e.target.value }); };
+$("#lt-shadows").onchange = e => { customLight(); applyLight({ shadows: e.target.checked ? 1 : 0 }); };
 $("#cut-faces").onchange = e => { S.gl.state.cutFaces = e.target.checked ? 1 : 0; S.gl.draw(); };
 for (const a of ["x", "y", "z"]) for (const k of [0, 1]) $(`#c${a}${k}`).oninput = () => {
   const i = "xyz".indexOf(a); S.gl.state[k ? "clipMax" : "clipMin"][i] = +$(`#c${a}${k}`).value; S.gl.draw(); };
@@ -514,6 +536,8 @@ document.addEventListener("keydown", e => {
 (async function init() {
   S.views = $$(".view[data-axis]").map(el => new SliceView(el));
   try { S.gl = new VolumeRenderer($("#gl")); } catch (e) { $("#gl-msg").textContent = e.message; }
+  try { const l = JSON.parse(localStorage.getItem("nuscope.light") || "null");
+    if (l) { customLight(); applyLight(l); } } catch (e) { /* ignore a bad saved setting */ }
   await loadProject(); await loadOps(); await loadWizard(); pollJobs(); renderClasses(); pollLive();
   window.onStudioReady && window.onStudioReady();
 })();

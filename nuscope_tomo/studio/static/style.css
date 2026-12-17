@@ -327,3 +327,6 @@ table.t tr:hover td { background: var(--surface-2); }
 #cls-n { width: auto; }
 label.check { display: flex; gap: 6px; align-items: center; color: var(--text); }
 #seg-export { width: 100%; margin-top: 6px; }
+#light-box { margin: 6px 0; }
+#light-box summary { cursor: pointer; color: var(--text); padding: 4px 0; }
+#light-box .seg { margin: 6px 0; }

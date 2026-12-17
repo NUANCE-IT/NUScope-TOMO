@@ -751,3 +751,33 @@ def test_onnx_runs_foreign_models(tmp_path):
     assert np.array_equal(out.numpy(), truth) and out.meta["classes"] == {"0": "dark", "1": "bright"}
     with pytest.raises(ValueError, match="normalize"):
         onnx_segment(v, str(p2), normalize="zscore")
+
+
+def test_render_lighting_presets(tmp_path):
+    import os
+    import sys
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        pytest.skip("VTK needs a display for off-screen GPU rendering (crashes on headless CI)")
+    pytest.importorskip("pyvista")
+    from PIL import Image
+    from nuscope_tomo.viz import render_phases
+    lab = Volume(phantom((24, 48, 48)).astype(np.uint8), VoxelSize(20, 10, 10), "ph", kind="labels")
+    means = {}
+    for L in ("flat", "studio", "shadows", "dramatic"):
+        out = tmp_path / f"{L}.png"
+        render_phases(lab, out=str(out), size=(320, 240), lighting=L)
+        means[L] = np.asarray(Image.open(out).convert("L"), float).mean()
+    assert len({round(v, 1) for v in means.values()}) == 4      # each preset looks different
+    assert means["dramatic"] < means["shadows"]                 # deeper shadows, darker image
+    with pytest.raises(ValueError, match="lighting"):
+        render_phases(lab, lighting="neon")
+
+
+def test_studio_lighting_controls():
+    from pathlib import Path as _P
+    static = _P(__file__).parents[1] / "nuscope_tomo" / "studio" / "static"
+    html, js, gl = ((static / f).read_text() for f in ("index.html", "app.js", "gl.js"))
+    for p in ("flat", "studio", "shadows", "dramatic"):
+        assert f'data-p="{p}"' in html and f"{p}:" in js
+    for u in ("lightDir", "shadows", "aoStrength", "shadowSoft"):
+        assert f"uniform" in gl and u in gl.split("const FS")[1].split("`;")[0]
