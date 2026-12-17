@@ -1,6 +1,7 @@
 """Ground-truth tests on synthetic phantoms (no real data needed)."""
 from __future__ import annotations
 
+import importlib.util
 import json
 
 import numpy as np
@@ -658,3 +659,95 @@ def test_studio_saves_and_retrains_models(tmp_path):
     assert j["status"] == "done", j.get("error")
     assert [s["step"] for s in PixelClassifier.load(tmp_path / "models/rf_b.pkl").lineage] == \
         ["fit", "update"]
+    if importlib.util.find_spec("onnxruntime") and importlib.util.find_spec("skl2onnx"):
+        job = c.post("/api/run", json={"op": "models.export_onnx", "inputs": {},
+                                       "params": {"model_path": "models/rf_b.pkl"}}).json()["job"]
+        for _ in range(300):
+            j = next(j for j in c.get("/api/jobs").json() if j["id"] == job)
+            if j["status"] != "running":
+                break
+            _t.sleep(0.1)
+        assert j["status"] == "done", j.get("error")
+        assert "models/rf_b.onnx" in c.get("/api/project").json()["models"]
+        j = run_op = c.post("/api/run", json={"op": "segment.onnx", "inputs": {"volume": "img"},
+                                              "params": {"model_path": "models/rf_b.onnx"}}).json()
+        for _ in range(300):
+            j = next(j for j in c.get("/api/jobs").json() if j["id"] == run_op["job"])
+            if j["status"] != "running":
+                break
+            _t.sleep(0.1)
+        assert j["status"] == "done", j.get("error")
+
+
+def test_onnx_export_matches_original_models(tmp_path):
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("skl2onnx")
+    from nuscope_tomo.segment import export_onnx, onnx_segment, random_forest, read_meta
+    rng = np.random.default_rng(2)
+    ph = phantom()
+    v = Volume((ph * 50 + rng.normal(0, 22, ph.shape)).clip(0, 255).astype(np.uint8))
+    rf = random_forest(v, classes=3, n_slices=4, sigmas=(1, 2, 4), n_estimators=40,
+                       class_names={1: "pore", 2: "matrix", 3: "particle"},
+                       model_path=str(tmp_path / "rf.pkl"))
+    rep = export_onnx(str(tmp_path / "rf.pkl"))
+    assert rep["label_agreement"] == 1.0 and rep["max_prob_diff"] < 1e-5
+    meta = read_meta(rep["onnx"])
+    assert meta["type"] == "random_forest" and meta["sigmas"] == [1, 2, 4]
+    assert meta["class_names"]["3"] == "particle" and len(meta["feature_names"]) == 25
+    out = onnx_segment(v, rep["onnx"])
+    assert np.array_equal(out.numpy(), rf["volume"].numpy())
+    assert out.meta["classes"]["1"] == "pore"
+
+    pytest.importorskip("torch")
+    from nuscope_tomo.ai import unet_segment
+    un = unet_segment(v, classes=3, n_slices=4, steps=100, model_path=str(tmp_path / "u.pt"))
+    rep = export_onnx(str(tmp_path / "u.pt"), out=str(tmp_path / "exported" / "u.onnx"))
+    assert rep["label_agreement"] == 1.0 and rep["max_logit_diff"] < 1e-3
+    assert read_meta(rep["onnx"])["context_slices"] == 1
+    agree = (onnx_segment(v, rep["onnx"]).numpy() == un["volume"].numpy()).mean()
+    assert agree > 0.999
+
+
+def test_onnx_runs_foreign_models(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("onnxruntime")
+    from nuscope_tomo.segment import OnnxSegmenter, onnx_segment
+
+    class Threshold(torch.nn.Module):  # a model "from elsewhere": no NUScope-TOMO metadata
+        def __init__(self, cin, cout):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(cin, cout, 1)
+            with torch.no_grad():
+                self.conv.weight.zero_()
+                self.conv.bias.zero_()
+                mid = cin // 2
+                if cout == 1:
+                    self.conv.weight[0, mid] = 10.0
+                    self.conv.bias[0] = -5.0          # > 0.5 after /255 → foreground
+                else:
+                    self.conv.weight[1, mid] = 10.0
+                    self.conv.bias[1] = -5.0          # class 1 where bright, else 0
+
+        def forward(self, x):
+            return self.conv(x)
+
+    rng = np.random.default_rng(0)
+    img = rng.integers(0, 256, (6, 150, 170)).astype(np.uint8)
+    v = Volume(img)
+    truth = (img / 255.0 > 0.5).astype(np.uint8)
+    # fixed 64 x 64 input, one slice in, one channel out → tiled, thresholded mask
+    p1 = tmp_path / "fixed.onnx"
+    torch.onnx.export(Threshold(1, 1), (torch.zeros(1, 1, 64, 64),), str(p1),
+                      input_names=["x"], dynamic_axes={"x": {0: "n"}}, dynamo=False)
+    seg = OnnxSegmenter(p1, normalize="uint8")
+    assert seg.kind == "foreign" and seg.tile == 64 and seg.channels == 1
+    assert np.array_equal(seg.segment(v).numpy(), truth)
+    # three slices in (context), two classes out, labels numbered from 0
+    p2 = tmp_path / "ctx.onnx"
+    torch.onnx.export(Threshold(3, 2), (torch.zeros(1, 3, 32, 32),), str(p2),
+                      input_names=["x"], dynamic_axes={"x": {0: "n", 2: "h", 3: "w"}}, dynamo=False)
+    out = onnx_segment(v, str(p2), normalize="uint8", first_label=0,
+                       class_names={0: "dark", 1: "bright"})
+    assert np.array_equal(out.numpy(), truth) and out.meta["classes"] == {"0": "dark", "1": "bright"}
+    with pytest.raises(ValueError, match="normalize"):
+        onnx_segment(v, str(p2), normalize="zscore")

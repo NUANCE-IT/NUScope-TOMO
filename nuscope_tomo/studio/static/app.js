@@ -359,18 +359,29 @@ $("#erase-strokes").onclick = () => { S.strokes.pop(); annStat(); refreshSlices(
 $("#save-ann").onclick = async () => { await api(`/api/annotations/${S.base}`, { method: "POST",
   headers: { "content-type": "application/json" }, body: JSON.stringify(S.strokes) }); annStat(); };
 function fillInitModels() {
-  const ext = $("#seg-model").value === "segment.unet" ? ".pt" : ".pkl", sel = $("#seg-init"), cur = sel.value;
+  const op = $("#seg-model").value, onnx = op === "segment.onnx";
+  const ext = { "segment.unet": ".pt", "segment.onnx": ".onnx" }[op] || ".pkl", sel = $("#seg-init"), cur = sel.value;
   const ms = (S.project?.models || []).filter(m => m.endsWith(ext));
-  sel.replaceChildren(new Option("New model", ""), ...ms.map(m => new Option(`Re-train ${m}`, m)));
-  sel.value = ms.includes(cur) ? cur : "";
-  $("#seg-init-hint").hidden = !sel.value;
+  sel.replaceChildren(...(onnx ? [] : [new Option("New model", "")]),
+    ...ms.map(m => new Option(onnx ? m : `Re-train ${m}`, m)));
+  if (onnx && !ms.length) sel.append(new Option("No .onnx files in the project", ""));
+  sel.value = ms.includes(cur) ? cur : (onnx ? (ms[0] || "") : "");
+  $("#seg-init-hint").hidden = onnx || !sel.value;
+  $("#seg-save-row").hidden = onnx;
+  $("#seg-export").hidden = onnx || !sel.value;
+  $("#train").textContent = onnx ? "Segment with ONNX model" : "Train & segment";
 }
+$("#seg-export").onclick = () => runOp("models.export_onnx", {}, { model_path: $("#seg-init").value }, true);
 $("#seg-model").onchange = fillInitModels;
 $("#seg-init").onchange = fillInitModels;
 $("#train").onclick = async () => {
   await $("#save-ann").onclick();
   const names = Object.fromEntries(S.cls.map((c, i) => [i + 1, c.name]));
   const op = $("#seg-model").value, init = $("#seg-init").value;
+  if (op === "segment.onnx") {
+    if (!init) return toast("No ONNX model", " Put a .onnx file in the project folder, or export a saved model.", "err");
+    return runOp(op, { volume: S.base }, { model_path: init }, true);
+  }
   const params = { class_names: names };
   if (S.strokes.length) { params.scribbles = "@annotations"; params.classes = S.cls.length; }
   else if (!init) return toast("Paint some strokes first", " Or choose a saved model under Start from to apply it.", "err");
