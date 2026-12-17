@@ -754,6 +754,10 @@ def test_onnx_runs_foreign_models(tmp_path):
 
 
 def test_render_lighting_presets(tmp_path):
+    import os
+    import sys
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        pytest.skip("VTK needs a display for off-screen GPU rendering (crashes on headless CI)")
     pytest.importorskip("pyvista")
     from PIL import Image
     from nuscope_tomo.viz import render_phases
