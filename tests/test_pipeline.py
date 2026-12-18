@@ -781,3 +781,68 @@ def test_studio_lighting_controls():
         assert f'data-p="{p}"' in html and f"{p}:" in js
     for u in ("lightDir", "shadows", "aoStrength", "shadowSoft"):
         assert f"uniform" in gl and u in gl.split("const FS")[1].split("`;")[0]
+
+
+def _separate_spheres(shape=(32, 96, 96), n=4, seed=0):
+    rng = np.random.default_rng(seed)
+    z, y, x = np.indices(shape)
+    lab = np.zeros(shape, np.uint16)
+    k = 0
+    for _ in range(500):
+        r = rng.uniform(6, 9)
+        c = rng.uniform([r, r, r], [s - r for s in shape])
+        m = ((z - c[0]) ** 2 + (y - c[1]) ** 2 + (x - c[2]) ** 2) < r * r
+        if (lab[ndi.binary_dilation(m, iterations=3)] > 0).any():
+            continue
+        k += 1
+        lab[m] = k
+        if k == n:
+            break
+    img = ndi.gaussian_filter((lab > 0).astype(np.float32), 1.0) * 150 + 50 + rng.normal(0, 10, shape)
+    return Volume(img.clip(0, 255).astype(np.uint8), VoxelSize(10, 10, 10), "spheres"), lab
+
+
+def test_sam_without_weights_says_how_to_get_them(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from nuscope_tomo.studio.server import create_app
+    monkeypatch.setenv("NUSCOPE_SAM2_DIR", str(tmp_path / "none"))
+    v, _ = _separate_spheres((16, 48, 48), n=1)
+    v.to_zarr(tmp_path / "img.zarr")
+    r = TestClient(create_app(tmp_path)).post(
+        "/api/sam/slice", json={"volume": "img", "z": 1, "points": [[5, 5]]})
+    assert r.status_code == 400                       # missing torch, sam2 or weights: a message
+    if importlib.util.find_spec("torch") is None:
+        assert "torch" in r.json()["detail"]
+        return
+    from nuscope_tomo.ai import sam
+    with pytest.raises(FileNotFoundError, match="get-model sam2-tiny"):
+        sam.checkpoint("tiny")
+    with pytest.raises(ValueError, match="one of"):
+        sam.checkpoint("huge")
+    if importlib.util.find_spec("sam2"):
+        assert "get-model" in r.json()["detail"]
+
+
+def test_sam_follows_clicked_objects_through_the_stack():
+    pytest.importorskip("sam2")
+    from nuscope_tomo.ai import sam
+    try:
+        sam.checkpoint("tiny")
+    except FileNotFoundError:
+        pytest.skip("SAM2 weights not downloaded (nuscope-tomo get-model sam2-tiny)")
+    v, truth = _separate_spheres()
+    z = int(np.argmax([len(np.unique(truth[k])) for k in range(truth.shape[0])]))
+    ids = [int(i) for i in np.unique(truth[z]) if i][:2]
+    prompts = [{"z": z, "object": i, "class": 1 + n,
+                "points": [np.argwhere(truth[z] == i).mean(0).round().astype(int).tolist()]}
+               for n, i in enumerate(ids)]
+    mask, score = sam.sam_slice(v, z, prompts[0]["points"])
+    t = truth[z] == ids[0]
+    assert (mask & t).sum() / (mask | t).sum() > 0.7 and score > 0.5
+    out = sam.sam_segment(v, prompts, class_names={1: "a", 2: "b"}).numpy()
+    for n, i in enumerate(ids):
+        o, t = out == 1 + n, truth == i
+        assert (o & t).sum() / (o | t).sum() > 0.65            # ~1 px wider than the blur centre
+        assert (o & (truth > 0) & ~t).sum() == 0                # never jumps to another sphere
+    r = sam.sam_auto(v, z=z)
+    assert len(r["objects"]) >= len(np.unique(truth[z])) - 1 - 1

@@ -213,6 +213,18 @@ def create_app(project_dir: str | Path) -> FastAPI:
         p = proj.root / "annotations" / f"{vid.replace('/', '__')}.json"
         return json.loads(p.read_text()) if p.exists() else []
 
+    @app.post("/api/sam/slice")
+    def sam_slice_(req: dict = Body(...)):
+        """SAM2 mask on one slice from clicks: {volume, z, points [[y, x]], labels, model}."""
+        try:
+            from ..ai.sam import sam_slice
+            mask, score = sam_slice(proj.volume(req["volume"]), int(req["z"]), req["points"],
+                                    req.get("labels"), model=req.get("model", "tiny"))
+        except (ImportError, FileNotFoundError) as e:
+            raise HTTPException(400, str(e))
+        return Response(_png(mask.astype(np.uint8) * 255), media_type="image/png",
+                        headers={"X-Score": f"{score:.3f}", "X-Area": str(int(mask.sum()))})
+
     @app.get("/api/object-tags")
     def load_object_tags():
         p = proj.root / "annotations" / "object_tags.json"
