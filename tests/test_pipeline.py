@@ -804,19 +804,23 @@ def _separate_spheres(shape=(32, 96, 96), n=4, seed=0):
 
 def test_sam_without_weights_says_how_to_get_them(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    from nuscope_tomo.ai import sam
     from nuscope_tomo.studio.server import create_app
     monkeypatch.setenv("NUSCOPE_SAM2_DIR", str(tmp_path / "none"))
-    with pytest.raises(FileNotFoundError, match="get-model sam2-tiny"):
-        sam.checkpoint("tiny")
-    with pytest.raises(ValueError, match="one of"):
-        sam.checkpoint("huge")
     v, _ = _separate_spheres((16, 48, 48), n=1)
     v.to_zarr(tmp_path / "img.zarr")
     r = TestClient(create_app(tmp_path)).post(
         "/api/sam/slice", json={"volume": "img", "z": 1, "points": [[5, 5]]})
+    assert r.status_code == 400                       # missing torch, sam2 or weights: a message
+    if importlib.util.find_spec("torch") is None:
+        assert "torch" in r.json()["detail"]
+        return
+    from nuscope_tomo.ai import sam
+    with pytest.raises(FileNotFoundError, match="get-model sam2-tiny"):
+        sam.checkpoint("tiny")
+    with pytest.raises(ValueError, match="one of"):
+        sam.checkpoint("huge")
     if importlib.util.find_spec("sam2"):
-        assert r.status_code == 400 and "get-model" in r.json()["detail"]
+        assert "get-model" in r.json()["detail"]
 
 
 def test_sam_follows_clicked_objects_through_the_stack():
