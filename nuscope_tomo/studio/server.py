@@ -281,7 +281,9 @@ def create_app(project_dir: str | Path) -> FastAPI:
                         val.to_csv(p, index=False)
                         made.append(str(p.relative_to(proj.root)))
                 _log_recipe(proj.root, req)
-                jobs[jid].update(status="done", outputs=made)
+                note = results.get("note")
+                jobs[jid].update(status="done", outputs=made,
+                                 note=note if isinstance(note, str) else None)
             except Exception as e:  # surfaced to the UI
                 jobs[jid].update(status="error", error=f"{e}", trace=traceback.format_exc())
             jobs[jid]["seconds"] = round(time.time() - jobs[jid]["t0"], 2)

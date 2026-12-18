@@ -352,7 +352,11 @@ async function pollJobs() {
     pill.classList.toggle("busy", running.length > 0);
     pill.classList.toggle("failed", !running.length && !!jobs[0] && jobs[0].status === "error");
     if (jobs[0] && jobs[0].status === "error") pill.title = jobs[0].error;
-    if (!running.length) { polling = false; return; }
+    if (!running.length) {
+      polling = false;
+      if (jobs[0]?.note && S.noted !== jobs[0].id) { S.noted = jobs[0].id; toast("Segmentation finished", " " + jobs[0].note); }
+      return;
+    }
     await new Promise(r => setTimeout(r, 1000));
   }
 }
@@ -406,6 +410,12 @@ $("#train").onclick = async () => {
     params.model_path = `models/${op === "segment.unet" ? "unet" : "rf"}_${stamp}.${op === "segment.unet" ? "pt" : "pkl"}`;
   }
   runOp(op, { volume: S.base }, params, true);
+};
+
+$("#auto-run").onclick = () => {
+  if (!S.base) return toast("No volume", " Choose a grey-level volume first.", "err");
+  const n = $("#auto-n").value;
+  runOp("segment.auto", { volume: S.base }, n ? { phases: +n } : {}, true);
 };
 
 // ------------------------------------------------------------------- SAM2
