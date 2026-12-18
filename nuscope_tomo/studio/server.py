@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import io
 import json
-import pickle
 import shutil
 import threading
 import time
@@ -30,6 +29,18 @@ from ..core.registry import get_op, list_ops
 from ..core.volume import META_FILE, Volume
 
 STATIC = Path(__file__).parent / "static"
+
+# Parameters of operations that name a file. Requests may only point them inside the project.
+PATH_PARAMS = ("model_path", "init_model", "out", "path", "scribbles", "training")
+MODEL_PATTERNS = ("*.forest.npz", "*.pt", "*.onnx")
+
+
+def project_path(root: Path, rel) -> Path:
+    """The file ``rel`` names inside the project; refuses anything outside it."""
+    from ..mcp import _inside
+    if not isinstance(rel, str) or not rel.strip() or "\x00" in rel:
+        raise ValueError("a file inside the project is needed")
+    return _inside(root, rel)
 
 # Simulated chemistry for the twin's EDS (NMC-like phases of sample 335); replace with real
 # compositions when EDS reference spectra are available.
@@ -139,8 +150,11 @@ def create_app(project_dir: str | Path) -> FastAPI:
         return {"root": str(proj.root), "name": proj.root.name, "version": __version__,
                 "volumes": vols, "tables": list(proj.tables), "media": list(proj.media),
                 "mtime": {t: proj.tables[t].stat().st_mtime for t in proj.tables},
-                "models": sorted(str(p.relative_to(proj.root)) for ext in ("pkl", "pt", "onnx")
-                                 for p in proj.root.rglob(f"*.{ext}"))}
+                "models": sorted(p.relative_to(proj.root).as_posix() for pat in MODEL_PATTERNS
+                                 for p in proj.root.rglob(pat)),
+                # pickled models from 0.4.0 and earlier: not opened; `nuscope-tomo convert-model` converts them
+                "legacy_models": sorted(p.relative_to(proj.root).as_posix()
+                                        for p in proj.root.rglob("*.pkl"))}
 
     @app.get("/api/volume/{vid:path}/info")
     def info(vid: str):
@@ -254,15 +268,15 @@ def create_app(project_dir: str | Path) -> FastAPI:
                     if str(vid).endswith(".csv") and vid not in proj.tables:
                         proj.refresh()
                     kw[name] = pd.read_csv(proj.tables[vid]) if vid in proj.tables else proj.volume(vid)
-                for key in ("model_path", "init_model"):  # model files live in the project
-                    if kw.get(key) and not Path(kw[key]).is_absolute():
-                        kw[key] = str(proj.root / kw[key])
                 if kw.get("training") == "@tags":
                     kw["training"] = str(proj.root / "annotations" / "object_tags.json")
                 if kw.get("scribbles") == "@annotations":
                     first = next(iter(req.get("inputs", {}).values()))
                     kw["scribbles"] = str(proj.root / "annotations" /
                                           f"{first.replace('/', '__')}.json")
+                for key in PATH_PARAMS:  # files a request names stay inside the project
+                    if isinstance(kw.get(key), str) and kw[key]:
+                        kw[key] = str(project_path(proj.root, kw[key]))
                 out = spec.func(**kw)
                 results = out if isinstance(out, dict) else {"result": out}
                 made = []
@@ -373,7 +387,8 @@ def create_app(project_dir: str | Path) -> FastAPI:
         def work():
             try:
                 clean, labels = proj.volume(req["clean"]), proj.volume(req["labels"])
-                clf = pickle.loads((proj.root / req["model"]).read_bytes())
+                from ..segment.classifier import PixelClassifier
+                clf = PixelClassifier.load(project_path(proj.root, req.get("model")))
                 comp = {int(k): v for k, v in (req.get("compositions") or DEFAULT_COMP).items()}
                 twin = DigitalTwin(clean, labels, comp, limits=SafetyLimits(stop_file=stop_file),
                                    noise_at_1us=10, seed=1)

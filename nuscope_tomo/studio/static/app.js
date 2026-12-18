@@ -19,6 +19,10 @@ async function loadProject() {
   const p = await (await api("/api/project")).json();
   S.project = p; S.vols = Object.fromEntries(p.volumes.map(v => [v.id, v]));
   fillInitModels();
+  if (p.legacy_models?.length && !S.legacyTold) {  // pickled models (0.4.0 and earlier) are not opened
+    S.legacyTold = true;
+    toast("Old model files", ` ${p.legacy_models.join(", ")}: convert once with "nuscope-tomo convert-model <file>" to use them.`);
+  }
   $("#project-name").textContent = `${p.name} · v${p.version}`;
   const vl = $("#volumes"); vl.innerHTML = "";
   const q = ($("#vol-filter").value || "").toLowerCase();
@@ -375,7 +379,7 @@ $("#save-ann").onclick = async () => { await api(`/api/annotations/${S.base}`, {
   headers: { "content-type": "application/json" }, body: JSON.stringify(S.strokes) }); annStat(); };
 function fillInitModels() {
   const op = $("#seg-model").value, onnx = op === "segment.onnx";
-  const ext = { "segment.unet": ".pt", "segment.onnx": ".onnx" }[op] || ".pkl", sel = $("#seg-init"), cur = sel.value;
+  const ext = { "segment.unet": ".pt", "segment.onnx": ".onnx" }[op] || ".forest.npz", sel = $("#seg-init"), cur = sel.value;
   const ms = (S.project?.models || []).filter(m => m.endsWith(ext));
   sel.replaceChildren(...(onnx ? [] : [new Option("New model", "")]),
     ...ms.map(m => new Option(onnx ? m : `Re-train ${m}`, m)));
@@ -403,7 +407,7 @@ $("#train").onclick = async () => {
   if (init) params.init_model = init;
   if ($("#seg-save").checked) {
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-    params.model_path = `models/${op === "segment.unet" ? "unet" : "rf"}_${stamp}.${op === "segment.unet" ? "pt" : "pkl"}`;
+    params.model_path = `models/${op === "segment.unet" ? "unet" : "rf"}_${stamp}.${op === "segment.unet" ? "pt" : "forest.npz"}`;
   }
   runOp(op, { volume: S.base }, params, true);
 };

@@ -13,7 +13,6 @@ volume live.
 from __future__ import annotations
 
 import json
-import pickle
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -37,7 +36,10 @@ class LiveSession:
         self.root.mkdir(parents=True, exist_ok=True)
         self.vs, self.warmup, self.bin = voxel_size, warmup, bin_xy
         self.h, self.target, self.every, self.log = denoise_h, target_rel_error, stats_every, log
-        self.model = pickle.loads(Path(model_path).read_bytes()) if model_path else None
+        self.model = None
+        if model_path:
+            from .segment.classifier import PixelClassifier
+            self.model = PixelClassifier.load(model_path)
         self.seen: dict[str, int] = {}
         self.done: list[str] = []
         self.pending: list[np.ndarray] = []

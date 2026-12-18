@@ -4,4 +4,5 @@ from .classifier import (PixelClassifier, auto_annotations, random_forest,  # no
                          scribbles_from_json, slice_features)
 from .objects import (connected_components, extract_class, remove_border_objects,  # noqa: F401
                       separate, smooth_labels)
+from .modelfile import ModelFileError, convert_pickle, load_forest, save_forest  # noqa: F401
 from .portable import OnnxSegmenter, export_onnx, onnx_segment, read_meta  # noqa: F401

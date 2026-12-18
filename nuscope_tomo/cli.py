@@ -5,9 +5,10 @@
     nuscope-tomo run    recipe.yaml [-p project_dir]
     nuscope-tomo studio [project_dir] [--port 8765]
     nuscope-tomo app    [project_dir]          # the Studio in a desktop window
-    nuscope-tomo watch  <acquisition folder> -p project --voxel 20 5 5 [--model rf.pkl]
+    nuscope-tomo watch  <acquisition folder> -p project --voxel 20 5 5 [--model rf.forest.npz]
     nuscope-tomo compare NAME=project_dir [NAME=project_dir ...] [--out dir]
-    nuscope-tomo export-model models/rf.pkl [-o rf.onnx]   # random forest or U-Net → ONNX
+    nuscope-tomo export-model models/rf.forest.npz [-o rf.onnx]   # random forest or U-Net → ONNX
+    nuscope-tomo convert-model old_rf.pkl      # a pickled model (0.4.0 and earlier) → old_rf.forest.npz
     nuscope-tomo get-model sam2-tiny        # download SAM2.1 weights (tiny, small, base_plus, large)
 """
 from __future__ import annotations
@@ -37,18 +38,22 @@ def main(argv=None) -> int:
     w.add_argument("-p", "--project", required=True)
     w.add_argument("--voxel", nargs=3, type=float, required=True, metavar=("Z", "Y", "X"),
                    help="voxel size in nm (slice thickness, pixel y, pixel x)")
-    w.add_argument("--model", help="trained PixelClassifier (.pkl) for live segmentation")
+    w.add_argument("--model", help="trained random forest (.forest.npz) for live segmentation")
     w.add_argument("--target", type=float, default=0.05, help="relative precision to reach")
     w.add_argument("--idle", type=float, default=60, help="stop after this many idle seconds")
     c = sub.add_parser("compare", help="compare samples with uncertainty-aware statistics")
     c.add_argument("samples", nargs="+", help="NAME=project_dir (a recipe output folder)")
     c.add_argument("--out", default="cohort")
-    e = sub.add_parser("export-model", help="export a saved model (.pkl / .pt) to ONNX")
+    e = sub.add_parser("export-model", help="export a saved model (.forest.npz / .pt) to ONNX")
     e.add_argument("model")
     e.add_argument("-o", "--out", help="output .onnx (default: next to the model)")
     e.add_argument("--opset", type=int, default=17)
     g = sub.add_parser("get-model", help="download pretrained weights (SAM2.1)")
     g.add_argument("name", choices=["sam2-tiny", "sam2-small", "sam2-base_plus", "sam2-large"])
+    k = sub.add_parser("convert-model", help="convert a random forest saved as .pkl by "
+                                             "NUScope-TOMO 0.4.0 or earlier to a .forest.npz file")
+    k.add_argument("model", help="a .pkl model you trained yourself")
+    k.add_argument("-o", "--out", help="output .forest.npz (default: next to the model)")
     args = ap.parse_args(argv)
 
     if args.cmd == "info":
@@ -105,6 +110,14 @@ def main(argv=None) -> int:
             print(f"downloading SAM2.1 {m} ({MODELS[m][2]}) from Meta → {dst}")
             download(m)
             print("done")
+    elif args.cmd == "convert-model":
+        from .segment.modelfile import ModelFileError, convert_pickle
+        try:
+            dst = convert_pickle(args.model, args.out)
+        except (ModelFileError, OSError) as e:
+            print(f"Not converted: {e}", file=sys.stderr)
+            return 1
+        print(f"{dst}  ({dst.stat().st_size / 1e6:.1f} MB). The .pkl is unchanged and no longer needed.")
     elif args.cmd == "app":
         from .app import main as app_main
         return app_main([args.project] if args.project else [])

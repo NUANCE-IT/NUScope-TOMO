@@ -2,7 +2,7 @@
 
 Export
 ------
-``export_onnx("models/rf.pkl")`` or ``export_onnx("models/unet.pt")`` writes an
+``export_onnx("models/rf.forest.npz")`` or ``export_onnx("models/unet.pt")`` writes an
 ONNX file next to the model (or to ``out``), checks it against the original
 with ONNX Runtime and returns the largest difference. Everything needed to use
 the file elsewhere is stored in its metadata (``nuscope_tomo.*`` keys):
@@ -32,7 +32,6 @@ differ between programs and are not always stored in the file.
 from __future__ import annotations
 
 import json
-import pickle
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -75,11 +74,11 @@ def read_meta(path: str | Path) -> dict:
 
 # --------------------------------------------------------------------- export
 def _export_forest(src: Path, out: Path, opset: int) -> dict:
+    from .classifier import PixelClassifier, feature_names, model_digest
+    clf = PixelClassifier.load(src)  # first: a file that is not a model is refused as such
     from skl2onnx import convert_sklearn
     from skl2onnx.common.data_types import FloatTensorType
 
-    from .classifier import feature_names, model_digest
-    clf = pickle.loads(src.read_bytes())
     n_feat = clf.rf.n_features_in_
     onx = convert_sklearn(clf.rf, initial_types=[("features", FloatTensorType([None, n_feat]))],
                           options={id(clf.rf): {"zipmap": False}},
@@ -141,16 +140,24 @@ def _export_unet(src: Path, out: Path, opset: int) -> dict:
 
 @op("models.export_onnx", inputs=())
 def export_onnx(model_path: str, out: Optional[str] = None, opset: int = 17) -> dict:
-    """Export a saved random forest (.pkl) or U-Net (.pt) to ONNX, checked against the original."""
+    """Export a saved random forest (.forest.npz) or U-Net (.pt) to ONNX, checked against the original."""
+    from .modelfile import SUFFIX
     src = Path(model_path)
-    dst = Path(out) if out else src.with_suffix(".onnx")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if src.suffix == ".pkl":
+    forest = src.name.endswith(SUFFIX)
+    stem = src.name[: -len(SUFFIX)] if forest else src.stem
+    dst = Path(out) if out else src.with_name(stem + ".onnx")
+    if forest:
+        dst.parent.mkdir(parents=True, exist_ok=True)
         check = _export_forest(src, dst, opset)
     elif src.suffix == ".pt":
+        dst.parent.mkdir(parents=True, exist_ok=True)
         check = _export_unet(src, dst, opset)
+    elif src.suffix == ".pkl":
+        raise ValueError(f"{src.name} is a pickled model, which NUScope-TOMO no longer opens. "
+                         f"Convert it first: nuscope-tomo convert-model \"{src}\"")
     else:
-        raise ValueError(f"Expected a .pkl (random forest) or .pt (U-Net) model, got {src.name}")
+        raise ValueError(f"Expected a {SUFFIX} (random forest) or .pt (U-Net) model, "
+                         f"got {src.name}")
     return {"onnx": str(dst), "bytes": dst.stat().st_size, **check}
 
 

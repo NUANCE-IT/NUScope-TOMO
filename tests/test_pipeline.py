@@ -308,10 +308,10 @@ def test_live_session_ingests_and_segments(tmp_path):
     clf = PixelClassifier(sigmas=(1, 2, 4), n_estimators=30,
                           class_names={1: "dark", 2: "bright"}).fit(
         sv, auto_annotations(sv, classes=2, n_slices=3, erode_px=2))
-    clf.save(tmp_path / "m.pkl")
+    clf.save(tmp_path / "m.forest.npz")
     acq = tmp_path / "acq"
     acq.mkdir()
-    sess = LiveSession(acq, tmp_path / "proj", VoxelSize(20, 5, 5), tmp_path / "m.pkl",
+    sess = LiveSession(acq, tmp_path / "proj", VoxelSize(20, 5, 5), tmp_path / "m.forest.npz",
                        stats_every=10, log=lambda *_: None)
     for i, fr in enumerate(frames):
         tifffile.imwrite(acq / f"slice_{i:03d}.tif", fr)
@@ -574,17 +574,17 @@ def _dataset_with_new_phase(seed=2):
 def test_random_forest_retrains_with_old_and_new_annotations(tmp_path):
     from nuscope_tomo.segment import random_forest
     A, phA, B, phB, annB = _dataset_with_new_phase()
-    path = tmp_path / "models" / "rf.pkl"
+    path = tmp_path / "models" / "rf.forest.npz"
     first = random_forest(A, classes=3, n_slices=4, sigmas=(1, 2, 4), n_estimators=40,
                           model_path=str(path))
     acc_A = (first["volume"].numpy() == phA).mean()
     # only the new phase is annotated on B: the stored samples supply the other three
     out = random_forest(B, annotations=annB, init_model=str(path),
-                        class_names={4: "inclusion"}, model_path=str(tmp_path / "rf2.pkl"))
+                        class_names={4: "inclusion"}, model_path=str(tmp_path / "rf2.forest.npz"))
     pred = out["volume"].numpy()
     assert (pred[phB == 4] == 4).mean() > 0.7
     assert (pred == phB).mean() > 0.93
-    clf = PixelClassifier.load(tmp_path / "rf2.pkl")
+    clf = PixelClassifier.load(tmp_path / "rf2.forest.npz")
     assert (clf.predict(A).numpy() == phA).mean() > acc_A - 0.01  # nothing forgotten
     assert [s["step"] for s in clf.lineage] == ["fit", "update"]
     assert clf.lineage[1]["parent"]["sha256"] == out["volume"].meta["classifier"]["parent_model"]["sha256"]
@@ -651,17 +651,17 @@ def test_studio_saves_and_retrains_models(tmp_path):
             _t.sleep(0.1)
 
     j = run({"scribbles": "@annotations", "classes": 3, "n_estimators": 20,
-             "model_path": "models/rf_a.pkl"})
+             "model_path": "models/rf_a.forest.npz"})
     assert j["status"] == "done", j.get("error")
-    assert "models/rf_a.pkl" in c.get("/api/project").json()["models"]
-    j = run({"scribbles": "@annotations", "init_model": "models/rf_a.pkl",
-             "model_path": "models/rf_b.pkl"})
+    assert "models/rf_a.forest.npz" in c.get("/api/project").json()["models"]
+    j = run({"scribbles": "@annotations", "init_model": "models/rf_a.forest.npz",
+             "model_path": "models/rf_b.forest.npz"})
     assert j["status"] == "done", j.get("error")
-    assert [s["step"] for s in PixelClassifier.load(tmp_path / "models/rf_b.pkl").lineage] == \
+    assert [s["step"] for s in PixelClassifier.load(tmp_path / "models/rf_b.forest.npz").lineage] == \
         ["fit", "update"]
     if importlib.util.find_spec("onnxruntime") and importlib.util.find_spec("skl2onnx"):
         job = c.post("/api/run", json={"op": "models.export_onnx", "inputs": {},
-                                       "params": {"model_path": "models/rf_b.pkl"}}).json()["job"]
+                                       "params": {"model_path": "models/rf_b.forest.npz"}}).json()["job"]
         for _ in range(300):
             j = next(j for j in c.get("/api/jobs").json() if j["id"] == job)
             if j["status"] != "running":
@@ -688,8 +688,8 @@ def test_onnx_export_matches_original_models(tmp_path):
     v = Volume((ph * 50 + rng.normal(0, 22, ph.shape)).clip(0, 255).astype(np.uint8))
     rf = random_forest(v, classes=3, n_slices=4, sigmas=(1, 2, 4), n_estimators=40,
                        class_names={1: "pore", 2: "matrix", 3: "particle"},
-                       model_path=str(tmp_path / "rf.pkl"))
-    rep = export_onnx(str(tmp_path / "rf.pkl"))
+                       model_path=str(tmp_path / "rf.forest.npz"))
+    rep = export_onnx(str(tmp_path / "rf.forest.npz"))
     assert rep["label_agreement"] == 1.0 and rep["max_prob_diff"] < 1e-5
     meta = read_meta(rep["onnx"])
     assert meta["type"] == "random_forest" and meta["sigmas"] == [1, 2, 4]

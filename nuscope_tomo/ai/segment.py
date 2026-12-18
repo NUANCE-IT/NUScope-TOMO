@@ -60,7 +60,16 @@ def load_unet(path, classes: Optional[int] = None):
     With ``classes`` different from the saved model, the output layer is
     replaced (new classes start untrained) and everything else is kept.
     """
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+    try:  # weights_only: tensors and plain values only, so a checkpoint cannot run code
+        ck = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as e:
+        raise ValueError(
+            f"{Path(path).name} is not a NUScope-TOMO U-Net checkpoint that can be opened "
+            f"safely ({str(e).splitlines()[0]}). Only weights and plain settings are read; "
+            f"a file that needs more than that is refused.") from e
+    if not isinstance(ck, dict) or not isinstance(ck.get("info"), dict) \
+            or not isinstance(ck.get("state"), dict):
+        raise ValueError(f"{Path(path).name} is not a NUScope-TOMO U-Net checkpoint")
     info = ck["info"]
     state = ck["state"]
     saved = state["head.weight"].shape[0]
