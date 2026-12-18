@@ -10,6 +10,7 @@ const S = {
   project: null, vols: {}, base: null, ovl: null, info: {},
   pos: [0,0,0], mode: "explore", alpha: 0.45, win: [0,255],
   views: [], strokes: [], cls: [{name:"class 1"},{name:"class 2"},{name:"class 3"}], curCls: 1,
+  tool: "brush", sam: { clicks: [], obj: 1, masks: new Map() },   // SAM2 clicks {z,y,x,label,obj,cls}
   sliceCache: new Map(), gl: null,
 };
 
@@ -49,7 +50,7 @@ async function loadProject() {
 }
 
 async function setBase(id) {
-  S.base = id; S.sliceCache.clear();
+  S.base = id; S.sliceCache.clear(); S.sam = { clicks: [], obj: 1, masks: new Map() };
   const info = S.info[id] = await (await api(`/api/volume/${id}/info`)).json();
   S.pos = info.shape.map(n => n >> 1);
   drawHist(info); $("#vol-info").textContent = describe(info); statusLayers();
@@ -138,7 +139,7 @@ class SliceView {
     c.drawImage(img, x0, y0, x1 - x0, y1 - y0);
     if (lab && S.alpha > 0) { c.globalAlpha = S.alpha; c.imageSmoothingEnabled = false;
       c.drawImage(colorize(lab, this.off), x0, y0, x1 - x0, y1 - y0); c.globalAlpha = 1; }
-    if (this.axis === 0) this.drawStrokes(c);
+    if (this.axis === 0) { this.drawStrokes(c); this.drawSam(c, x0, y0, x1, y1); }
     this.crosshair(c, d);
     this.el.querySelector(".idx").textContent = `${["z","y","x"][this.axis]} ${idx + 1}/${S.info[S.base].shape[this.axis]}`;
   }
@@ -164,6 +165,16 @@ class SliceView {
       c.beginPath(); st.points.forEach(([y, x], i) => { const [sx, sy] = this.toScreen(x + .5, y + .5);
         i ? c.lineTo(sx, sy) : c.moveTo(sx, sy); }); c.stroke(); }
   }
+  drawSam(c, x0, y0, x1, y1) {
+    const z = S.pos[0];
+    for (const [k, m] of S.sam.masks) if (m.z === z && m.img) {
+      c.globalAlpha = 0.45; c.imageSmoothingEnabled = false; c.drawImage(m.img, x0, y0, x1 - x0, y1 - y0); c.globalAlpha = 1; }
+    for (const p of S.sam.clicks) { if (p.z !== z) continue;
+      const [sx, sy] = this.toScreen(p.x + .5, p.y + .5);
+      c.fillStyle = p.label ? "#5eea7a" : "#ff6b6b"; c.strokeStyle = "#000"; c.lineWidth = 1.5;
+      c.beginPath(); c.arc(sx, sy, 5, 0, 7); c.fill(); c.stroke();
+      c.fillStyle = "#fff"; c.font = "600 10px -apple-system"; c.fillText(String(p.obj), sx + 7, sy - 6); }
+  }
   _events() {
     let drag = null, stroke = null;
     const at = e => { const r = this.cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
@@ -172,6 +183,10 @@ class SliceView {
       this.cv.setPointerCapture(e.pointerId);
       const [x, y] = at(e);
       if (e.button === 2 || e.button === 1 || e.shiftKey) { drag = { pan: [x, y] }; return; }
+      if (S.mode === "segment" && this.axis === 0 && S.tool === "sam") {
+        const [u, v] = this.toVoxel(x, y);
+        samClick(v | 0, u | 0, e.altKey ? 0 : 1); return;
+      }
       if (S.mode === "segment" && this.axis === 0) {
         const [u, v] = this.toVoxel(x, y);
         stroke = { class: S.curCls, z: S.pos[0], radius: +$("#brush").value, points: [[v | 0, u | 0]] };
@@ -346,7 +361,7 @@ async function pollJobs() {
 function renderClasses() {
   $("#classes").innerHTML = S.cls.map((c, i) => `<div class="cls ${S.curCls === i + 1 ? "on" : ""}" data-i="${i + 1}">
     <span class="sw" style="background:${PALETTE[i % PALETTE.length]}"></span><input value="${c.name}" data-n="${i}"></div>`).join("");
-  $$("#classes .cls").forEach(d => d.onclick = () => { S.curCls = +d.dataset.i; renderClasses(); });
+  $$("#classes .cls").forEach(d => d.onclick = () => { S.curCls = +d.dataset.i; renderClasses(); if (S.tool === "sam") samStat(); });
   $$("#classes input").forEach(inp => inp.onchange = () => S.cls[+inp.dataset.n].name = inp.value);
 }
 function annStat() {
@@ -392,6 +407,55 @@ $("#train").onclick = async () => {
   }
   runOp(op, { volume: S.base }, params, true);
 };
+
+// ------------------------------------------------------------------- SAM2
+function samStat() {
+  const objs = new Set(S.sam.clicks.map(p => p.obj));
+  $("#sam-stat").textContent = S.sam.clicks.length
+    ? `${objs.size} object(s), ${S.sam.clicks.length} click(s) on ${new Set(S.sam.clicks.map(p => p.z)).size} slice(s). Next click: object ${S.sam.obj}, ${S.cls[S.curCls - 1]?.name || "class " + S.curCls}`
+    : `Next click: object ${S.sam.obj}, ${S.cls[S.curCls - 1]?.name || "class " + S.curCls}`;
+}
+async function samMask(z, obj) {   // ask the server for this object's mask on slice z
+  const pts = S.sam.clicks.filter(p => p.z === z && p.obj === obj), key = `${z}:${obj}`;
+  if (!pts.length) { S.sam.masks.delete(key); refreshSlices(); return; }
+  const r = await fetch("/api/sam/slice", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ volume: S.base, z, points: pts.map(p => [p.y, p.x]), labels: pts.map(p => p.label) }) });
+  if (!r.ok) { const e = await r.json().catch(() => ({})); toast("SAM2 not available", " " + (e.detail || r.statusText), "err"); return; }
+  const bmp = await createImageBitmap(await r.blob()), off = document.createElement("canvas");
+  off.width = bmp.width; off.height = bmp.height;
+  const cx = off.getContext("2d"); cx.drawImage(bmp, 0, 0);
+  const im = cx.getImageData(0, 0, off.width, off.height), d = im.data;
+  const col = PALETTE[(pts[0].cls - 1) % PALETTE.length], rgb = [1, 3, 5].map(i => parseInt(col.slice(i, i + 2), 16));
+  for (let i = 0; i < d.length; i += 4) { const on = d[i] > 127; d[i] = rgb[0]; d[i+1] = rgb[1]; d[i+2] = rgb[2]; d[i+3] = on ? 255 : 0; }
+  cx.putImageData(im, 0, 0);
+  S.sam.masks.set(key, { z, img: off, area: +r.headers.get("X-Area"), score: +r.headers.get("X-Score") });
+  refreshSlices();
+}
+function samClick(y, x, label) {
+  const z = S.pos[0];
+  S.sam.clicks.push({ z, y, x, label, obj: S.sam.obj, cls: S.curCls });
+  samStat(); refreshSlices(); samMask(z, S.sam.obj);
+}
+$$("#seg-tool button").forEach(b => b.onclick = () => {
+  S.tool = b.dataset.t; $$("#seg-tool button").forEach(x => x.classList.toggle("on", x === b));
+  const sam = S.tool === "sam";
+  for (const id of ["#sam-hint", "#sam-box"]) $(id).hidden = !sam;
+  for (const id of ["#brush-hint", "#brush-row", "#brush-btns", "#brush-train"]) $(id).hidden = sam;
+  samStat();
+});
+$("#sam-new").onclick = () => { S.sam.obj = Math.max(0, ...S.sam.clicks.map(p => p.obj)) + 1; samStat(); };
+$("#sam-undo").onclick = () => { const p = S.sam.clicks.pop(); if (p) samMask(p.z, p.obj); samStat(); };
+$("#sam-clear").onclick = () => { S.sam = { clicks: [], obj: 1, masks: new Map() }; samStat(); refreshSlices(); };
+$("#sam-run").onclick = () => {
+  if (!S.sam.clicks.length) return toast("Click an object first", " Click inside it on an XY slice.", "err");
+  const by = new Map();
+  for (const p of S.sam.clicks) { const k = `${p.z}:${p.obj}`;
+    if (!by.has(k)) by.set(k, { z: p.z, object: p.obj, class: p.cls, points: [], labels: [] });
+    by.get(k).points.push([p.y, p.x]); by.get(k).labels.push(p.label); }
+  const names = Object.fromEntries(S.cls.map((c, i) => [i + 1, c.name]));
+  runOp("segment.sam", { volume: S.base }, { prompts: [...by.values()], class_names: names }, true);
+};
+$("#sam-auto").onclick = () => runOp("segment.sam_auto", { volume: S.base }, { z: S.pos[0] }, true);
 
 // ------------------------------------------------------------------- wizard
 let WIZ = [];

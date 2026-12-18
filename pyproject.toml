@@ -46,6 +46,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest", "httpx", "build", "twine"]
 ai = ["torch>=2.2"]
+sam = ["torch>=2.2", "sam2>=1.1"]   # SAM2 click-to-select (weights: nuscope-tomo get-model sam2-tiny)
 onnx = ["onnx>=1.16", "onnxruntime>=1.18", "skl2onnx>=1.17", "onnxscript>=0.1"]   # ONNX export / import
 app = ["pywebview>=5"]                # the desktop window (nuscope-tomo app)
 

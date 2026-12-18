@@ -8,6 +8,7 @@
     nuscope-tomo watch  <acquisition folder> -p project --voxel 20 5 5 [--model rf.pkl]
     nuscope-tomo compare NAME=project_dir [NAME=project_dir ...] [--out dir]
     nuscope-tomo export-model models/rf.pkl [-o rf.onnx]   # random forest or U-Net → ONNX
+    nuscope-tomo get-model sam2-tiny        # download SAM2.1 weights (tiny, small, base_plus, large)
 """
 from __future__ import annotations
 
@@ -46,6 +47,8 @@ def main(argv=None) -> int:
     e.add_argument("model")
     e.add_argument("-o", "--out", help="output .onnx (default: next to the model)")
     e.add_argument("--opset", type=int, default=17)
+    g = sub.add_parser("get-model", help="download pretrained weights (SAM2.1)")
+    g.add_argument("name", choices=["sam2-tiny", "sam2-small", "sam2-base_plus", "sam2-large"])
     args = ap.parse_args(argv)
 
     if args.cmd == "info":
@@ -92,6 +95,16 @@ def main(argv=None) -> int:
         diff = rep.get("max_prob_diff", rep.get("max_logit_diff"))
         print(f"{rep['onnx']}  ({rep['bytes'] / 1e6:.1f} MB)  checked against the original: "
               f"labels agree {100 * rep['label_agreement']:.2f} %, max difference {diff:.2g}")
+    elif args.cmd == "get-model":
+        from .ai.sam import MODELS, download, model_dir
+        m = args.name.split("-", 1)[1]
+        dst = model_dir() / MODELS[m][0]
+        if dst.exists():
+            print(f"already there: {dst}")
+        else:
+            print(f"downloading SAM2.1 {m} ({MODELS[m][2]}) from Meta → {dst}")
+            download(m)
+            print("done")
     elif args.cmd == "app":
         from .app import main as app_main
         return app_main([args.project] if args.project else [])

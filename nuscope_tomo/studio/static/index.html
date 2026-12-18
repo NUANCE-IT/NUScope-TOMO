@@ -107,11 +107,20 @@
 
         <section id="panel-segment" hidden>
           <h3>Annotate</h3>
-          <p class="hint">Paint a few strokes per class on XY slices, then train. Right-drag pans, ⌘/Ctrl+scroll zooms.</p>
+          <div class="seg" id="seg-tool"><button data-t="brush" class="on">Brush</button><button data-t="sam">Click objects (SAM2)</button></div>
+          <p class="hint" id="brush-hint">Paint a few strokes per class on XY slices, then train. Right-drag pans, ⌘/Ctrl+scroll zooms.</p>
+          <p class="hint" id="sam-hint" hidden>Click inside an object on an XY slice; Alt-click marks what is <em>not</em> part of it. SAM2 outlines it at once. Use <b>New object</b> before clicking the next one; click again on another slice to correct it. The class decides the phase.</p>
           <div id="classes"></div>
           <div class="row"><button id="add-class">Add class</button>
-            <label>Brush <input id="brush" type="range" min="1" max="25" value="5"></label></div>
-          <div class="row"><button id="erase-strokes">Undo stroke</button><button id="save-ann">Save</button></div>
+            <label id="brush-row">Brush <input id="brush" type="range" min="1" max="25" value="5"></label></div>
+          <div class="row" id="brush-btns"><button id="erase-strokes">Undo stroke</button><button id="save-ann">Save</button></div>
+          <div id="sam-box" hidden>
+            <div class="row"><button id="sam-new">New object</button><button id="sam-undo">Undo click</button><button id="sam-clear">Clear</button></div>
+            <div id="sam-stat" class="info"></div>
+            <button id="sam-run" class="primary">Follow objects through the stack</button>
+            <button id="sam-auto">Find all objects on this slice</button>
+          </div>
+          <div id="brush-train">
           <label>Model
             <select id="seg-model"><option value="segment.random_forest">Random forest (fast)</option>
               <option value="segment.unet">2.5D U-Net (GPU, slower)</option>
@@ -123,6 +132,7 @@
           <p class="hint" id="seg-init-hint" hidden>Re-training keeps what the saved model learned and adds your new strokes; with no strokes the saved model is just applied.</p>
           <button id="train" class="primary">Train &amp; segment</button>
           <div id="ann-stat" class="info"></div>
+          </div>
         </section>
 
         <section id="panel-display">
