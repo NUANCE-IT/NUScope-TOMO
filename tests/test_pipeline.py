@@ -812,7 +812,9 @@ def test_sam_without_weights_says_how_to_get_them(tmp_path, monkeypatch):
         "/api/sam/slice", json={"volume": "img", "z": 1, "points": [[5, 5]]})
     assert r.status_code == 400                       # missing torch, sam2 or weights: a message
     if importlib.util.find_spec("torch") is None:
-        assert "torch" in r.json()["detail"]
+        from nuscope_tomo.cli import main
+        assert "nuscope-tomo[sam]" in r.json()["detail"]
+        assert main(["get-model", "sam2-tiny"]) == 1          # a message, not a traceback
         return
     from nuscope_tomo.ai import sam
     with pytest.raises(FileNotFoundError, match="get-model sam2-tiny"):
@@ -839,6 +841,12 @@ def test_sam_follows_clicked_objects_through_the_stack():
     mask, score = sam.sam_slice(v, z, prompts[0]["points"])
     t = truth[z] == ids[0]
     assert (mask & t).sum() / (mask | t).sum() > 0.7 and score > 0.5
+    from concurrent.futures import ThreadPoolExecutor
+    ask = [(z, prompts[0]["points"]), (z - 3, prompts[0]["points"]), (z, prompts[1]["points"])] * 2
+    alone = [sam.sam_slice(v, *a)[0] for a in ask]
+    with ThreadPoolExecutor(6) as ex:                           # quick clicks on several slices
+        together = list(ex.map(lambda a: sam.sam_slice(v, *a)[0], ask))
+    assert all(np.array_equal(a, b) for a, b in zip(alone, together))
     out = sam.sam_segment(v, prompts, class_names={1: "a", 2: "b"}).numpy()
     for n, i in enumerate(ids):
         o, t = out == 1 + n, truth == i

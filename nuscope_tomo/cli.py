@@ -96,7 +96,12 @@ def main(argv=None) -> int:
         print(f"{rep['onnx']}  ({rep['bytes'] / 1e6:.1f} MB)  checked against the original: "
               f"labels agree {100 * rep['label_agreement']:.2f} %, max difference {diff:.2g}")
     elif args.cmd == "get-model":
-        from .ai.sam import MODELS, download, model_dir
+        try:
+            from .ai.sam import MODELS, download, model_dir
+        except ImportError:
+            print('SAM2 needs PyTorch and the sam2 package: pip install "nuscope-tomo[sam]"',
+                  file=sys.stderr)
+            return 1
         m = args.name.split("-", 1)[1]
         dst = model_dir() / MODELS[m][0]
         if dst.exists():

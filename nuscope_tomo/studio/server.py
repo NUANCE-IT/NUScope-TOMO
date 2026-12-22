@@ -220,7 +220,10 @@ def create_app(project_dir: str | Path) -> FastAPI:
             from ..ai.sam import sam_slice
             mask, score = sam_slice(proj.volume(req["volume"]), int(req["z"]), req["points"],
                                     req.get("labels"), model=req.get("model", "tiny"))
-        except (ImportError, FileNotFoundError) as e:
+        except ImportError:
+            raise HTTPException(400, 'SAM2 needs PyTorch and the sam2 package: '
+                                     'pip install "nuscope-tomo[sam]"')
+        except FileNotFoundError as e:
             raise HTTPException(400, str(e))
         return Response(_png(mask.astype(np.uint8) * 255), media_type="image/png",
                         headers={"X-Score": f"{score:.3f}", "X-Area": str(int(mask.sum()))})
