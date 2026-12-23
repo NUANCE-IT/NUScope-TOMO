@@ -352,7 +352,11 @@ async function pollJobs() {
     pill.classList.toggle("busy", running.length > 0);
     pill.classList.toggle("failed", !running.length && !!jobs[0] && jobs[0].status === "error");
     if (jobs[0] && jobs[0].status === "error") pill.title = jobs[0].error;
-    if (!running.length) { polling = false; return; }
+    if (!running.length) {
+      polling = false;
+      if (jobs[0]?.note && S.noted !== jobs[0].id) { S.noted = jobs[0].id; toast("Segmentation finished", " " + jobs[0].note); }
+      return;
+    }
     await new Promise(r => setTimeout(r, 1000));
   }
 }
@@ -408,6 +412,12 @@ $("#train").onclick = async () => {
   runOp(op, { volume: S.base }, params, true);
 };
 
+$("#auto-run").onclick = () => {
+  if (!S.base) return toast("No volume", " Choose a grey-level volume first.", "err");
+  const n = $("#auto-n").value;
+  runOp("segment.auto", { volume: S.base }, n ? { phases: +n } : {}, true);
+};
+
 // ------------------------------------------------------------------- SAM2
 function samStat() {
   const objs = new Set(S.sam.clicks.map(p => p.obj));
@@ -415,13 +425,19 @@ function samStat() {
     ? `${objs.size} object(s), ${S.sam.clicks.length} click(s) on ${new Set(S.sam.clicks.map(p => p.z)).size} slice(s). Next click: object ${S.sam.obj}, ${S.cls[S.curCls - 1]?.name || "class " + S.curCls}`
     : `Next click: object ${S.sam.obj}, ${S.cls[S.curCls - 1]?.name || "class " + S.curCls}`;
 }
+let samSeq = 0;
 async function samMask(z, obj) {   // ask the server for this object's mask on slice z
+  const sam = S.sam, seq = ++samSeq;
+  sam.latest = sam.latest || {}; sam.latest[`${z}:${obj}`] = seq;
+  const stale = () => S.sam !== sam || sam.latest[`${z}:${obj}`] !== seq;  // cleared, or a newer click
   const pts = S.sam.clicks.filter(p => p.z === z && p.obj === obj), key = `${z}:${obj}`;
   if (!pts.length) { S.sam.masks.delete(key); refreshSlices(); return; }
   const r = await fetch("/api/sam/slice", { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ volume: S.base, z, points: pts.map(p => [p.y, p.x]), labels: pts.map(p => p.label) }) });
+  if (stale()) return;
   if (!r.ok) { const e = await r.json().catch(() => ({})); toast("SAM2 not available", " " + (e.detail || r.statusText), "err"); return; }
   const bmp = await createImageBitmap(await r.blob()), off = document.createElement("canvas");
+  if (stale()) return;
   off.width = bmp.width; off.height = bmp.height;
   const cx = off.getContext("2d"); cx.drawImage(bmp, 0, 0);
   const im = cx.getImageData(0, 0, off.width, off.height), d = im.data;

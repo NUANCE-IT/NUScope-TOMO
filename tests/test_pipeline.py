@@ -812,7 +812,9 @@ def test_sam_without_weights_says_how_to_get_them(tmp_path, monkeypatch):
         "/api/sam/slice", json={"volume": "img", "z": 1, "points": [[5, 5]]})
     assert r.status_code == 400                       # missing torch, sam2 or weights: a message
     if importlib.util.find_spec("torch") is None:
-        assert "torch" in r.json()["detail"]
+        from nuscope_tomo.cli import main
+        assert "nuscope-tomo[sam]" in r.json()["detail"]
+        assert main(["get-model", "sam2-tiny"]) == 1          # a message, not a traceback
         return
     from nuscope_tomo.ai import sam
     with pytest.raises(FileNotFoundError, match="get-model sam2-tiny"):
@@ -839,6 +841,12 @@ def test_sam_follows_clicked_objects_through_the_stack():
     mask, score = sam.sam_slice(v, z, prompts[0]["points"])
     t = truth[z] == ids[0]
     assert (mask & t).sum() / (mask | t).sum() > 0.7 and score > 0.5
+    from concurrent.futures import ThreadPoolExecutor
+    ask = [(z, prompts[0]["points"]), (z - 3, prompts[0]["points"]), (z, prompts[1]["points"])] * 2
+    alone = [sam.sam_slice(v, *a)[0] for a in ask]
+    with ThreadPoolExecutor(6) as ex:                           # quick clicks on several slices
+        together = list(ex.map(lambda a: sam.sam_slice(v, *a)[0], ask))
+    assert all(np.array_equal(a, b) for a, b in zip(alone, together))
     out = sam.sam_segment(v, prompts, class_names={1: "a", 2: "b"}).numpy()
     for n, i in enumerate(ids):
         o, t = out == 1 + n, truth == i
@@ -846,3 +854,40 @@ def test_sam_follows_clicked_objects_through_the_stack():
         assert (o & (truth > 0) & ~t).sum() == 0                # never jumps to another sphere
     r = sam.sam_auto(v, z=z)
     assert len(r["objects"]) >= len(np.unique(truth[z])) - 1 - 1
+
+
+def test_auto_segment_counts_phases_or_says_it_is_guessing(tmp_path):
+    import time as _t
+    from fastapi.testclient import TestClient
+    from nuscope_tomo.segment import auto_segment, count_phases
+    from nuscope_tomo.studio.server import create_app
+    rng = np.random.default_rng(2)
+    ph = phantom()
+    v = Volume((ph * 50 + rng.normal(0, 25, ph.shape)).clip(0, 255).astype(np.uint8), name="img")
+    r = auto_segment(v, n_estimators=30)
+    assert len(r["phases"]) == 3 and r["phases"]["phase_count_confident"].all()
+    assert (r["volume"].numpy() == ph).mean() > 0.9
+    assert abs(r["phases"]["fraction"].sum() - 1) < 1e-6
+    assert list(r["volume"].meta["classes"].values()) == ["dark phase", "grey phase", "bright phase"]
+    # one material with a continuous spread of grey levels: no gaps, so it must not claim a count
+    y = np.linspace(80, 160, 96)[None, :, None]
+    ramp = Volume((y + rng.normal(0, 4, (12, 96, 96))).astype(np.uint8), name="ramp")
+    assert len(count_phases(ramp)["peaks"]) < 2
+    g = auto_segment(ramp, n_estimators=10)
+    assert not g["phases"]["phase_count_confident"].any() and "guess" in g["note"]
+    assert "as given" in auto_segment(ramp, phases=2, n_estimators=10)["note"]
+    with pytest.raises(ValueError, match="contrast"):
+        auto_segment(Volume(np.full((4, 32, 32), 7, np.uint8)))
+    with pytest.raises(ValueError, match="2 or more"):
+        auto_segment(v, phases=1)
+    v.to_zarr(tmp_path / "img.zarr")
+    c = TestClient(create_app(tmp_path))
+    job = c.post("/api/run", json={"op": "segment.auto", "inputs": {"volume": "img"},
+                                   "params": {"n_estimators": 10}}).json()["job"]
+    for _ in range(600):
+        j = next(j for j in c.get("/api/jobs").json() if j["id"] == job)
+        if j["status"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["status"] == "done", j.get("error")
+    assert "3 phases" in j["note"] and any("phases.csv" in o for o in j["outputs"])

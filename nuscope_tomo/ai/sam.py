@@ -19,6 +19,7 @@ contrast-stretched copy (1st–99.5th percentile of the whole volume).
 from __future__ import annotations
 
 import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Sequence
@@ -39,6 +40,7 @@ MODELS = {  # name: (checkpoint, config, approximate size)
     "large": ("sam2.1_hiera_large.pt", "configs/sam2.1/sam2.1_hiera_l.yaml", "898 MB"),
 }
 _CACHE: dict = {}
+_LOCK = threading.RLock()   # models are shared and keep state: one request at a time
 
 
 def model_dir() -> Path:
@@ -154,16 +156,18 @@ def sam_slice(volume: Volume, z: int, points: Sequence[Sequence[float]],
               labels: Optional[Sequence[int]] = None, box: Optional[Sequence[float]] = None,
               model: str = "tiny", device: Optional[str] = None) -> tuple[np.ndarray, float]:
     """Mask on slice ``z`` from clicks ``points`` ([[y, x], ...]); returns (mask, score)."""
-    pred = _sam(model, "image", device)
-    key = (id(volume), volume.name, int(z))
-    if getattr(pred, "_nuscope_key", None) != key:
-        pred.set_image(_rgb8(volume.get_slice(0, int(z)), _contrast(volume)))
-        pred._nuscope_key = key
     pts = np.ascontiguousarray(np.asarray(points, float).reshape(-1, 2)[:, ::-1]) if len(points) else None
     lab = np.asarray(labels if labels is not None else [1] * len(points), int) if len(points) else None
-    masks, scores, _ = pred.predict(point_coords=pts, point_labels=lab,
-                                    box=None if box is None else np.asarray(box, float),
-                                    multimask_output=len(points) == 1 and box is None)
+    with _LOCK:
+        pred = _sam(model, "image", device)
+        seen = getattr(pred, "_nuscope_slice", None)     # the volume itself, so it cannot be
+        if seen is None or seen[0] is not volume or seen[1] != int(z):   # mistaken for another
+            pred._nuscope_slice = None
+            pred.set_image(_rgb8(volume.get_slice(0, int(z)), _contrast(volume)))
+            pred._nuscope_slice = (volume, int(z))
+        masks, scores, _ = pred.predict(point_coords=pts, point_labels=lab,
+                                        box=None if box is None else np.asarray(box, float),
+                                        multimask_output=len(points) == 1 and box is None)
     k = int(np.argmax(scores))
     return masks[k].astype(bool), float(scores[k])
 
@@ -265,7 +269,8 @@ def sam_segment(volume: Volume, prompts: Sequence[dict] = (), z_range: Optional[
         s["labels"] += list(p.get("labels", [1] * len(p["points"])))
         if "class" in p:
             classes[oid] = int(p["class"])
-    lab, z0 = _track(volume, list(seeds.values()), z_range, model, device, offload_state)
+    with _LOCK:
+        lab, z0 = _track(volume, list(seeds.values()), z_range, model, device, offload_state)
     out = _to_volume(volume, lab, z0, classes, "sam", model,
                      {"prompts": len(prompts), "objects": len({k[1] for k in seeds}),
                       "z_range": [z0, z0 + lab.shape[0]]})
@@ -281,8 +286,9 @@ def sam_auto(volume: Volume, z: Optional[int] = None, z_range: Optional[Sequence
     """One click: SAM2 finds the objects on a key slice and follows each through the stack."""
     import pandas as pd
     z = volume.shape[0] // 2 if z is None else int(z)
-    gen = _sam(model, "auto", device)
-    found = gen.generate(_rgb8(volume.get_slice(0, z), _contrast(volume)))
+    with _LOCK:
+        found = _sam(model, "auto", device).generate(
+            _rgb8(volume.get_slice(0, z), _contrast(volume)))
     h, w = volume.shape[1:]
     keep = [m for m in found if min_area_px <= m["area"] <= max_area_fraction * h * w]
     keep.sort(key=lambda m: -m["predicted_iou"] * m["stability_score"])
@@ -296,7 +302,8 @@ def sam_auto(volume: Volume, z: Optional[int] = None, z_range: Optional[Sequence
         if mask.sum() >= min_area_px:
             seeds.append({"z": z, "object": len(seeds) + 1, "mask": mask})
             taken |= mask
-    lab, z0 = _track(volume, seeds, z_range, model, device, False)
+    with _LOCK:
+        lab, z0 = _track(volume, seeds, z_range, model, device, False)
     vol = _to_volume(volume, lab, z0, {}, "sam_auto", model,
                      {"key_slice": z, "objects": len(seeds), "z_range": [z0, z0 + lab.shape[0]]})
     table = pd.DataFrame([{"object": s["object"], "key_slice_area_px": int(s["mask"].sum()),

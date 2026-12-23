@@ -106,6 +106,10 @@
         </section>
 
         <section id="panel-segment" hidden>
+          <h3>Automatic</h3>
+          <p class="hint">Splits the volume into grey-level phases without any painting. Correct shading first.</p>
+          <div class="row"><label>Phases <select id="auto-n"><option value="">Find out</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+            <button id="auto-run" class="primary">Segment automatically</button></div>
           <h3>Annotate</h3>
           <div class="seg" id="seg-tool"><button data-t="brush" class="on">Brush</button><button data-t="sam">Click objects (SAM2)</button></div>
           <p class="hint" id="brush-hint">Paint a few strokes per class on XY slices, then train. Right-drag pans, ⌘/Ctrl+scroll zooms.</p>

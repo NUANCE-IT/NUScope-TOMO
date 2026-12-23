@@ -5,3 +5,4 @@ from .classifier import (PixelClassifier, auto_annotations, random_forest,  # no
 from .objects import (connected_components, extract_class, remove_border_objects,  # noqa: F401
                       separate, smooth_labels)
 from .portable import OnnxSegmenter, export_onnx, onnx_segment, read_meta  # noqa: F401
+from .auto import auto_segment, count_phases  # noqa: F401
