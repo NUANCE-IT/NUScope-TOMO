@@ -6,8 +6,8 @@ authors:
     given-names: "Roberto"
     alias: "rmsreis"
     affiliation: "NUANCE Center, Northwestern University"
-version: 0.4.0
+version: 0.5.0
 license: MIT
-date-released: 2026-12-17
+date-released: 2026-12-22
 repository-code: "https://github.com/NUANCE-IT/NUScope-TOMO"
 keywords: [FIB-SEM, tomography, segmentation, EDS, microscopy]
