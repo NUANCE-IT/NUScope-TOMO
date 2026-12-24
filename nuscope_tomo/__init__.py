@@ -1,6 +1,6 @@
 """NUScope-TOMO: open FIB-SEM slice-and-view tomography — reconstruction,
 segmentation, quantification and correlative EDS chemistry."""
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .core.volume import Volume, VoxelSize  # noqa: E402
 
