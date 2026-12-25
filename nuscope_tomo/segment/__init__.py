@@ -6,3 +6,4 @@ from .objects import (connected_components, extract_class, remove_border_objects
                       separate, smooth_labels)
 from .modelfile import ModelFileError, convert_pickle, load_forest, save_forest  # noqa: F401
 from .portable import OnnxSegmenter, export_onnx, onnx_segment, read_meta  # noqa: F401
+from .auto import auto_segment, count_phases  # noqa: F401
