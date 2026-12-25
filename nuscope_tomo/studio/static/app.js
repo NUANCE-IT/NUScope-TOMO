@@ -19,7 +19,7 @@ async function loadProject() {
   const p = await (await api("/api/project")).json();
   S.project = p; S.vols = Object.fromEntries(p.volumes.map(v => [v.id, v]));
   fillInitModels();
-  if (p.legacy_models?.length && !S.legacyTold) {  // pickled models (0.4.0 and earlier) are not opened
+  if (p.legacy_models?.length && !S.legacyTold) {  // pickled models (0.5.0 and earlier) are not opened
     S.legacyTold = true;
     toast("Old model files", ` ${p.legacy_models.join(", ")}: convert once with "nuscope-tomo convert-model <file>" to use them.`);
   }

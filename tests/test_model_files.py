@@ -260,6 +260,13 @@ def test_studio_keeps_model_paths_inside_the_project(trained, tmp_path):
     assert j["status"] == "error" and "outside the project" in j["error"]
     j = run("segment.random_forest", {"init_model": "models/evil.pkl"}, {"volume": "img"})
     assert j["status"] == "error" and "pickle" in j["error"]
+    # the wizard runs operations too, so the same rule holds there
+    for op, params in (("segment.random_forest", {"init_model": "../outside/rf.forest.npz"}),
+                       ("segment.auto", {"model_path": str(outside / "new.forest.npz")}),
+                       ("io.save", {"path": "../outside/x.zarr"})):
+        j = _wait(c, c.post("/api/wizard", json={
+            "volume": "img", "steps": [{"op": op, "params": params}]}).json()["job"])
+        assert j["status"] == "error" and "outside the project" in j["error"], (op, j)
     assert sorted(p.name for p in outside.iterdir()) == ["rf.forest.npz"]   # nothing written
     assert not (tmp_path / "ran").exists()
     # the same requests with files inside the project work

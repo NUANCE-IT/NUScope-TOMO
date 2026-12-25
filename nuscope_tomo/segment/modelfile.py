@@ -20,7 +20,7 @@ the trees differently, gives an error and not a wrong segmentation. The file
 does not depend on scikit-learn's own pickle layout: models saved with scikit-learn 1.9
 and 1.10 open in either, which their pickles do not.
 
-Models saved as ``.pkl`` by NUScope-TOMO 0.4.0 and earlier are converted once with
+Models saved as ``.pkl`` by NUScope-TOMO 0.5.0 and earlier are converted once with
 ``nuscope-tomo convert-model`` (:func:`convert_pickle`).
 """
 from __future__ import annotations
@@ -198,7 +198,7 @@ def _read_arrays(path: Path) -> dict:
         raise ModelFileError(
             f"{path.name} is a pickle file. Opening a pickle runs the code stored in it, so "
             f"NUScope-TOMO no longer loads models that way. If you made this model yourself "
-            f"with NUScope-TOMO 0.4.0 or earlier, convert it once:\n"
+            f"with NUScope-TOMO 0.5.0 or earlier, convert it once:\n"
             f"    nuscope-tomo convert-model \"{path}\"\n"
             f"and use the {SUFFIX} file it writes.")
     try:
@@ -348,7 +348,7 @@ def read_header(path: str | Path) -> dict:
 
 
 # ------------------------------------------------------- old pickled models
-# The only types a NUScope-TOMO (0.4.0 and earlier) random-forest pickle contains. Anything
+# The only types a NUScope-TOMO (0.5.0 and earlier) random-forest pickle contains. Anything
 # else in the file (os.system, builtins.eval, ...) stops the conversion.
 _PICKLE_TYPES = {
     ("nuscope_tomo.segment.classifier", "PixelClassifier"),
@@ -387,7 +387,7 @@ def pickled_sklearn_version(data: bytes) -> str | None:
 
 
 def convert_pickle(src: str | Path, out: str | Path | None = None) -> Path:
-    """Convert a ``.pkl`` random forest from NUScope-TOMO 0.4.0 or earlier to ``.forest.npz``.
+    """Convert a ``.pkl`` random forest from NUScope-TOMO 0.5.0 or earlier to ``.forest.npz``.
 
     The pickle is read with a loader that accepts only the classes such a model
     is made of and refuses everything else, and the trees are checked before

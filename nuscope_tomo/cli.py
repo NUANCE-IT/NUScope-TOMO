@@ -8,7 +8,7 @@
     nuscope-tomo watch  <acquisition folder> -p project --voxel 20 5 5 [--model rf.forest.npz]
     nuscope-tomo compare NAME=project_dir [NAME=project_dir ...] [--out dir]
     nuscope-tomo export-model models/rf.forest.npz [-o rf.onnx]   # random forest or U-Net → ONNX
-    nuscope-tomo convert-model old_rf.pkl      # a pickled model (0.4.0 and earlier) → old_rf.forest.npz
+    nuscope-tomo convert-model old_rf.pkl      # a pickled model (0.5.0 and earlier) → old_rf.forest.npz
     nuscope-tomo get-model sam2-tiny        # download SAM2.1 weights (tiny, small, base_plus, large)
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ def main(argv=None) -> int:
     g = sub.add_parser("get-model", help="download pretrained weights (SAM2.1)")
     g.add_argument("name", choices=["sam2-tiny", "sam2-small", "sam2-base_plus", "sam2-large"])
     k = sub.add_parser("convert-model", help="convert a random forest saved as .pkl by "
-                                             "NUScope-TOMO 0.4.0 or earlier to a .forest.npz file")
+                                             "NUScope-TOMO 0.5.0 or earlier to a .forest.npz file")
     k.add_argument("model", help="a .pkl model you trained yourself")
     k.add_argument("-o", "--out", help="output .forest.npz (default: next to the model)")
     args = ap.parse_args(argv)

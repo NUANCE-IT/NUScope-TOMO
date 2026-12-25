@@ -42,6 +42,13 @@ def project_path(root: Path, rel) -> Path:
         raise ValueError("a file inside the project is needed")
     return _inside(root, rel)
 
+
+def confine_params(root: Path, params: dict) -> dict:
+    """Operation parameters with every file they name resolved inside the project."""
+    return {k: str(project_path(root, v)) if k in PATH_PARAMS and isinstance(v, str) and v else v
+            for k, v in params.items()}
+
+
 # Simulated chemistry for the twin's EDS (NMC-like phases of sample 335); replace with real
 # compositions when EDS reference spectra are available.
 DEFAULT_COMP = {1: {"C": .7, "O": .2, "Ni": .05, "Mn": .05},
@@ -152,7 +159,7 @@ def create_app(project_dir: str | Path) -> FastAPI:
                 "mtime": {t: proj.tables[t].stat().st_mtime for t in proj.tables},
                 "models": sorted(p.relative_to(proj.root).as_posix() for pat in MODEL_PATTERNS
                                  for p in proj.root.rglob(pat)),
-                # pickled models from 0.4.0 and earlier: not opened; `nuscope-tomo convert-model` converts them
+                # pickled models from 0.5.0 and earlier: not opened; `nuscope-tomo convert-model` converts them
                 "legacy_models": sorted(p.relative_to(proj.root).as_posix()
                                         for p in proj.root.rglob("*.pkl"))}
 
@@ -277,9 +284,7 @@ def create_app(project_dir: str | Path) -> FastAPI:
                     first = next(iter(req.get("inputs", {}).values()))
                     kw["scribbles"] = str(proj.root / "annotations" /
                                           f"{first.replace('/', '__')}.json")
-                for key in PATH_PARAMS:  # files a request names stay inside the project
-                    if isinstance(kw.get(key), str) and kw[key]:
-                        kw[key] = str(project_path(proj.root, kw[key]))
+                kw = confine_params(proj.root, kw)
                 out = spec.func(**kw)
                 results = out if isinstance(out, dict) else {"result": out}
                 made = []
@@ -328,7 +333,7 @@ def create_app(project_dir: str | Path) -> FastAPI:
                     entry = jobs[jid]["log"][i]
                     entry["status"] = "running"
                     t = time.time()
-                    out = get_op(st["op"]).func(vol, **st.get("params", {}))
+                    out = get_op(st["op"]).func(vol, **confine_params(proj.root, st.get("params", {})))
                     vol = out["volume"] if isinstance(out, dict) else out
                     if st["op"] in ("preprocess.destripe", "preprocess.normalize_slices"):
                         # persist after expensive lazy stages so later steps don't recompute
