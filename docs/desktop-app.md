@@ -4,8 +4,8 @@ NUScope-TOMO Studio also comes as an app you install like any other: no Python, 
 
 | System | Download | Install |
 |---|---|---|
-| macOS 12+, Apple silicon | `NUScope-TOMO-<version>-macos-arm64.dmg` | Open the disk image and drag NUScope-TOMO to Applications |
-| macOS 12+, Intel | `NUScope-TOMO-<version>-macos-x64.dmg` | Same |
+| macOS 14+, Apple silicon | `NUScope-TOMO-<version>-macos-arm64.dmg` | Open the disk image and drag NUScope-TOMO to Applications |
+| macOS 14+, Intel | `NUScope-TOMO-<version>-macos-x64.dmg` | Same |
 | Windows 10/11, 64-bit | `NUScope-TOMO-<version>-windows-x64-setup.exe` | Run it. It installs for your user only; no administrator rights needed |
 
 Downloads are attached to each [GitHub release](https://github.com/NUANCE-IT/NUScope-TOMO/releases).
@@ -40,7 +40,7 @@ The installers are not code-signed yet, so the system warns the first time:
 
   Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/NUScope-TOMO.app`
 
-  (On macOS 14 and earlier, right-click the app, choose **Open**, then **Open** again. macOS 15
+  (On macOS 14, right-click the app, choose **Open**, then **Open** again. macOS 15
   removed that shortcut.)
 - **Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
 

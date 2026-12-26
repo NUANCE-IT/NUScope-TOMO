@@ -12,7 +12,6 @@ Annotations are an integer volume of the same shape (0 = unlabelled,
 from __future__ import annotations
 
 import json
-import pickle
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -173,12 +172,17 @@ class PixelClassifier:
                                         "train_slices": self.train_slices,
                                         "lineage": getattr(self, "lineage", [])})
 
-    def save(self, path: str | Path):
-        Path(path).write_bytes(pickle.dumps(self))
+    def save(self, path: str | Path) -> Path:
+        """Write the model as a ``.forest.npz`` file (plain arrays, no pickle)."""
+        from .modelfile import save_forest
+        return save_forest(self, path)
 
     @staticmethod
     def load(path: str | Path) -> "PixelClassifier":
-        return pickle.loads(Path(path).read_bytes())
+        """Read a ``.forest.npz`` model. Pickled (.pkl) models are refused:
+        convert them once with ``nuscope-tomo convert-model``."""
+        from .modelfile import load_forest
+        return load_forest(path)
 
 
 def scribbles_from_json(spec: str | Path | list, shape: Sequence[int]) -> np.ndarray:
@@ -250,10 +254,13 @@ def random_forest(volume: Volume, annotations: Optional[Volume] = None,
                   new_share: float = 0.5) -> dict:
     """Train a random-forest classifier on sparse annotations and segment all slices.
 
-    With ``init_model`` (a saved .pkl) the stored model is re-trained on its own
+    With ``init_model`` (a saved .forest.npz) the stored model is re-trained on its own
     training samples plus the new annotations, or, if none are given, simply
     applied to this volume.
     """
+    if model_path:  # before any training: a wrong name should not cost a training run
+        from .modelfile import check_save_path
+        check_save_path(model_path)
     if annotations is None and scribbles:
         annotations = volume.derive(scribbles_from_json(scribbles, volume.shape), kind="labels")
     if init_model:
@@ -273,7 +280,6 @@ def random_forest(volume: Volume, annotations: Optional[Volume] = None,
                                                           for i in range(1, classes + 1)})
         clf.fit(volume, annotations)
     if model_path:
-        Path(model_path).parent.mkdir(parents=True, exist_ok=True)
         clf.save(model_path)
     out = clf.predict(volume)
     if init_model:

@@ -35,7 +35,7 @@ coordination 3.0).*
 |---|---|
 | **Import** | TIFF/PNG folders (natural sort), multipage TIFF, Thermo Fisher pixel-size tags, streamed into chunked Zarr v3, so stacks larger than RAM are fine |
 | **Pre-processing** | block-face auto-crop (Pt cap / trench / padding), multi-baseline drift solve with already-registered detection, wavelet–FFT curtain removal, shading flattening, slice brightness normalisation, NLM / TV / anisotropic 3D denoising, binning, isotropic resampling, 52° tilt calibration |
-| **Segmentation** | Otsu / multi-Otsu / hysteresis, **random-forest classifier trained from a few scribbles** (41 multi-scale features), majority smoothing, watershed separation of touching particles. **Re-train saved models** on new data (`init_model=`): the random forest keeps a sample of its training data and re-trains on old plus new strokes (it can learn a new phase from strokes on that phase alone); the U-Net fine-tunes from its checkpoint, optionally with a frozen encoder, and can grow new output classes. A saved model with no new strokes is simply applied. Every re-trained model records its parent's SHA-256. **One click**: `segment.auto` segments grey-level phases with no strokes; it counts the phases when the grey levels show clear gaps and says so when the number is only a guess. **SAM2**: click an object on one slice and SAM2 (Segment Anything 2, Meta, Apache-2.0) outlines it and follows it through the stack (`segment.sam`), or finds every object on a slice and follows them all (`segment.sam_auto`); each object is kept continuous in 3D, so it stops where it ends instead of jumping to a neighbour. **ONNX**: `nuscope-tomo export-model` writes either model to ONNX (checked against the original; preprocessing and class names stored in the file), and `segment.onnx` runs ONNX models, including ones exported from other programs (normalisation, slice context and tiling are set per model) |
+| **Segmentation** | Otsu / multi-Otsu / hysteresis, **random-forest classifier trained from a few scribbles** (41 multi-scale features), majority smoothing, watershed separation of touching particles. Models are saved as `.forest.npz`: plain arrays, safe to open and independent of the scikit-learn version. **Re-train saved models** on new data (`init_model=`): the random forest keeps a sample of its training data and re-trains on old plus new strokes (it can learn a new phase from strokes on that phase alone); the U-Net fine-tunes from its checkpoint, optionally with a frozen encoder, and can grow new output classes. A saved model with no new strokes is simply applied. Every re-trained model records its parent's SHA-256. **One click**: `segment.auto` segments grey-level phases with no strokes; it counts the phases when the grey levels show clear gaps and says so when the number is only a guess. **SAM2**: click an object on one slice and SAM2 (Segment Anything 2, Meta, Apache-2.0) outlines it and follows it through the stack (`segment.sam`), or finds every object on a slice and follows them all (`segment.sam_auto`); each object is kept continuous in 3D, so it stops where it ends instead of jumping to a neighbour. **ONNX**: `nuscope-tomo export-model` writes either model to ONNX (checked against the original; preprocessing and class names stored in the file), and `segment.onnx` runs ONNX models, including ones exported from other programs (normalisation, slice context and tiling are set per model) |
 | **Quantification** | per object: volume, surface area, equivalent diameter, sphericity, solidity, Feret, ellipsoid axes, elongation/flatness, orientation, nearest neighbour, intensity/element means. **Object classification** (`analyze.classify_objects`): objects grouped into classes, either automatically (Gaussian mixture, number of classes chosen by BIC) or from a few tagged examples (random forest); object IDs are kept, and each class gets counts, volume share and mean shape with 95 % intervals, plus a class map. Per phase: volume fraction, specific surface, interface density, Euler number, percolation, geodesic tortuosity, continuous size distribution |
 | **Materials analyses** | triple-phase boundary length density (total / active), steady-state diffusion & conduction solver (D_eff/D₀, tortuosity factor, MacMullin number; Avizo XLab counterpart), pore- and particle-network model (throat/contact sizes, coordination numbers) |
 | **Beyond Avizo** | **data-health inspector** (per-slice SNR, sharpness, curtaining, drift, blank/duplicate slices, automatic slice-thickness check), **uncertainty on every number** (integral-range sampling error, ±1-voxel segmentation sensitivity, representative-volume size), **live acquisition mode** (`nuscope-tomo watch`: analyse while the FIB mills, tells you when precision is reached), **self-supervised Noise2Void** denoising and a **2.5D U-Net** trained from scribbles (Apple MPS / CUDA). See [docs/IDEAS.md](docs/IDEAS.md) |
@@ -66,13 +66,42 @@ projects (`tomo_project`, `tomo_table`, `tomo_volume`, `tomo_phase_fractions`, `
 nuscope-tomo run examples/fib_sem_335.yaml          # full pipeline on a slice-and-view stack
 nuscope-tomo studio projects/fib_sem_335            # open http://127.0.0.1:8765
 nuscope-tomo ops                                    # list operations and parameters
-nuscope-tomo watch /acq/folder -p projects/run --voxel 20 5 5 --model rf.pkl   # live mode
+nuscope-tomo watch /acq/folder -p projects/run --voxel 20 5 5 --model rf.forest.npz   # live mode
 python examples/beyond_avizo.py                # data health, Noise2Void, U-Net, RVE
 nuscope-tomo compare A=projects/a/run B=projects/b/run --out cohort
 python examples/chemical_fusion.py             # sparse DKL vs pan-sharpening benchmark
 python examples/self_driving.py agent          # autonomous run on the digital twin
 python examples/showcase.py                    # figures, renders and animation
 ```
+
+### Model files
+
+Trained models live in the project's `models/` folder.
+
+| Model | File | What is in it |
+|---|---|---|
+| Random forest | `.forest.npz` | the trees as plain arrays, class names, feature settings, the stored training sample and the model's history |
+| U-Net | `.pt` | weights and plain settings, read with `weights_only=True` |
+| Exported / imported | `.onnx` | ONNX graph, run by ONNX Runtime |
+
+Opening any of these cannot run code, so a model file from a colleague is safe to try. A
+`.forest.npz` file is checked when it is opened (the trees must be well formed and reproduce the
+predictions stored with them), and it opens with other scikit-learn versions than the one that saved it.
+The Studio only opens and writes model files inside the project folder.
+
+NUScope-TOMO 0.5.0 and earlier saved random forests as `.pkl` (Python pickle). Pickles are no longer opened, because
+opening one runs whatever code its author put in it, and they stop working when scikit-learn is
+updated. Convert your own models once; the `.pkl` is left as it is:
+
+```bash
+nuscope-tomo convert-model models/rf.pkl            # writes models/rf.forest.npz
+```
+
+The conversion accepts only the few classes a NUScope-TOMO forest is made of and refuses any other
+content. It has to run with the scikit-learn version that saved the `.pkl`; if yours is newer, the
+command says which one, e.g. `uvx --with scikit-learn==1.9.1 nuscope-tomo convert-model models/rf.pkl`.
+A converted 0.4.0 or 0.5.0 model keeps its training sample and history, so it can still be re-trained. A 0.3
+model can be applied, but not re-trained: it holds no training sample.
 
 From Python:
 

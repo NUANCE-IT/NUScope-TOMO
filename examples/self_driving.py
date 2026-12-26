@@ -7,7 +7,6 @@ segmentation. The agent runs through ShadowAutoScript, so every Thermo Fisher
 AutoScript call it would send to a real DualBeam is recorded (dry run).
 """
 import json
-import pickle
 import sys
 import time
 from pathlib import Path
@@ -15,6 +14,7 @@ from pathlib import Path
 import pandas as pd
 
 from nuscope_tomo import Volume
+from nuscope_tomo.segment import PixelClassifier
 from nuscope_tomo.autonomy import (DigitalTwin, Policy, ShadowAutoScript, SliceAndViewAgent,
                                    conventional_policy)
 
@@ -23,7 +23,7 @@ PROJ = Path(sys.argv[2] if len(sys.argv) > 2 else "projects/fib_sem_335/recipe_r
 V, OUT = PROJ / "volumes", PROJ / "autonomy"
 OUT.mkdir(exist_ok=True)
 clean, ph = Volume.from_zarr(V / "denoised_n2v.zarr"), Volume.from_zarr(V / "phases.zarr")
-clf = pickle.loads(Path("projects/fib_sem_335/models/rf_335.pkl").read_bytes())
+clf = PixelClassifier.load("projects/fib_sem_335/models/rf_335.forest.npz")
 COMP = {1: {"C": .7, "O": .2, "Ni": .05, "Mn": .05}, 2: {"Ni": .15, "Mn": .55, "Co": .05, "O": .25},
         3: {"Ni": .45, "Mn": .15, "Co": .15, "O": .25}, 4: {"Ni": .60, "Mn": .05, "Co": .10, "O": .25}}
 twin = DigitalTwin(clean, ph, COMP, noise_at_1us=10, seed=1)
